@@ -1,0 +1,48 @@
+#!/bin/sh
+# Builds and installs ~/Applications/Win10Taskbar.app (outside Documents: iCloud xattrs break code signing there).
+set -eu
+cd "$(dirname "$0")"
+swift build -c release
+APP="${APP:-$HOME/Applications/Win10Taskbar.app}"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp .build/release/Taskbar "$APP/Contents/MacOS/Win10Taskbar"
+cp Resources/* "$APP/Contents/Resources/"
+cat > "$APP/Contents/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.win10taskbar</string>
+<key>CFBundleName</key><string>Win10Taskbar</string>
+<key>CFBundleExecutable</key><string>Win10Taskbar</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+<key>NSDesktopFolderUsageDescription</key><string>Used to give Desktop items Windows icons while the taskbar runs.</string>
+<key>NSDocumentsFolderUsageDescription</key><string>Used to give items Windows icons while the taskbar runs.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>Used to give items Windows icons while the taskbar runs.</string>
+<key>NSLocationUsageDescription</key><string>macOS only shows Wi-Fi network names to apps with location access. Your location is not used.</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>macOS only shows Wi-Fi network names to apps with location access. Your location is not used.</string>
+<key>NSAppleEventsUsageDescription</key><string>Used to arrange desktop icons and to show the Restart and Shut Down dialogs.</string>
+</dict></plist>
+EOF
+plutil -replace CFBundleShortVersionString -string "$(cat VERSION)" "$APP/Contents/Info.plist"
+# The Recycle Bin droplet the app copies onto the Desktop.
+BIN="$APP/Contents/Resources/Recycle Bin.app"
+rm -rf "$BIN"
+osacompile -o "$BIN" -e 'on run
+tell application "Finder"
+activate
+open trash
+end tell
+end run
+on open theItems
+tell application "Finder" to delete theItems
+end open'
+plutil -replace CFBundleIdentifier -string local.win10taskbar.recyclebin "$BIN/Contents/Info.plist"
+plutil -replace LSUIElement -bool true "$BIN/Contents/Info.plist"
+xattr -cr "$APP"
+# A real signing identity keeps Accessibility and Screen Recording granted across rebuilds; ad-hoc does not.
+SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)}"
+codesign -f -s "${SIGN_ID:--}" "$BIN"
+codesign -f -s "${SIGN_ID:--}" "$APP"
+echo "Built $APP"

@@ -1,0 +1,621 @@
+import AppKit
+import ServiceManagement
+import SwiftUI
+
+// The Windows 11 (dark) theme: the setting, its wallpaper, the settings window, taskbar and Start menu.
+
+/// Read directly so layout code can ask without holding the settings object.
+var isWindows11: Bool { UserDefaults.standard.string(forKey: "theme") == "win11" }
+
+final class Settings: ObservableObject {
+    static let shared = Settings()
+    @Published var windows11 = isWindows11
+    @Published private(set) var startsAtLogin = SMAppService.mainApp.status == .enabled
+
+    func choose(windows11: Bool) {
+        guard windows11 != self.windows11 else { return }
+        UserDefaults.standard.set(windows11 ? "win11" : "win10", forKey: "theme")   // before publishing: layout reads it
+        self.windows11 = windows11
+    }
+
+    func refresh() { startsAtLogin = SMAppService.mainApp.status == .enabled }
+
+    func setStartAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("Start at login: %@", error.localizedDescription)
+        }
+        // macOS may want the user to allow it, or refuse: show them the Login Items page.
+        if on, SMAppService.mainApp.status != .enabled { SMAppService.openSystemSettingsLoginItems() }
+        refresh()
+    }
+}
+
+/// Puts the Windows 11 wallpaper up, and puts macOS's whole wallpaper store back afterwards,
+/// which covers every Space (the public call only changes the one on screen).
+struct Wallpaper {
+    var name = "win11-wallpaper"                 // bundled .jpg to put up
+    var backupName = "wallpaper-backup.plist"    // where the layout it replaced is kept
+    private let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Win10Taskbar")
+    private let store = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/com.apple.wallpaper/Store/Index.plist")
+    private var backup: URL { support.appendingPathComponent(backupName) }
+    private var image: URL { support.appendingPathComponent(name + ".jpg") }
+
+    /// Safe to repeat; called again on each Space switch.
+    func apply() {
+        let files = FileManager.default
+        try? files.createDirectory(at: support, withIntermediateDirectories: true)
+        if !files.fileExists(atPath: image.path), let bundled = Bundle.main.url(forResource: name, withExtension: "jpg") {
+            try? files.copyItem(at: bundled, to: image)
+        }
+        // Without a copy of the user's own setup, change nothing. Never overwrite an earlier copy.
+        if !files.fileExists(atPath: backup.path), (try? files.copyItem(at: store, to: backup)) == nil { return }
+        for screen in NSScreen.screens where NSWorkspace.shared.desktopImageURL(for: screen)?.path != image.path {
+            do {
+                try NSWorkspace.shared.setDesktopImageURL(image, for: screen, options: [
+                    .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue, .allowClipping: true])
+            } catch {
+                NSLog("Wallpaper: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    func restore() {
+        guard let saved = try? Data(contentsOf: backup) else { return }
+        do {
+            try saved.write(to: store, options: .atomic)
+        } catch {
+            NSLog("Wallpaper restore failed, keeping the backup: %@", error.localizedDescription)
+            return
+        }
+        // It holds the store in memory; it restarts by itself and reads the restored file.
+        let kill = Process()
+        kill.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+        kill.arguments = ["-9", "WallpaperAgent"]
+        try? kill.run()
+        kill.waitUntilExit()
+        try? FileManager.default.removeItem(at: backup)
+    }
+}
+
+/// Blurs whatever is behind the window, as Windows 11's transparency effects do.
+/// macOS turns it solid by itself when "Reduce transparency" is on.
+struct Blur: NSViewRepresentable {
+    var radius: CGFloat = 0
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active   // our panels are never the active window
+        view.appearance = NSAppearance(named: .darkAqua)
+        // SwiftUI clipping doesn't reach a behind-window blur, so it needs its own mask.
+        if radius > 0 {
+            let r = radius, side = radius * 2 + 1
+            let mask = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+                NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+                return true
+            }
+            mask.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+            mask.resizingMode = .stretch
+            view.maskImage = mask
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
+var screenIsLocked: Bool {
+    (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+}
+
+/// macOS draws its lock screen over the desktop picture, so swap the picture only while locked.
+final class LockScreen {
+    private let windows10 = Wallpaper(name: "win10-lock", backupName: "lock10-backup.plist")
+    private let windows11 = Wallpaper(name: "win11-lock", backupName: "lock11-backup.plist")
+
+    func start() {
+        let center = DistributedNotificationCenter.default()
+        center.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.apply() }
+        center.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.restore() }
+        // Waking from sleep: put it up again if still locked, take it down if the Mac never locked.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { screenIsLocked ? self?.apply() : self?.restore() }
+        }
+    }
+
+    private func apply() { (isWindows11 ? windows11 : windows10).apply() }
+
+    /// Back to whatever was up before locking; does nothing if nothing was swapped.
+    func restore() {
+        windows11.restore()
+        windows10.restore()
+    }
+}
+
+/// Rounded, outlined, blurred surface for Windows 11 flyouts and menus; untouched on Windows 10.
+struct Flyout: ViewModifier {
+    func body(content: Content) -> some View {
+        if isWindows11 {
+            content.clipShape(RoundedRectangle(cornerRadius: 8))
+                .background(Blur(radius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.12)))
+        } else {
+            content
+        }
+    }
+}
+
+/// The Start button's four panes: one light-to-deep blue sweep across all of them, with a hairline gap.
+struct Windows11Logo: View {
+    var size: CGFloat = 23
+    var body: some View {
+        let gap = size / 23, pane = (size - gap) / 2
+        LinearGradient(colors: [Color(red: 0.6, green: 0.91, blue: 0.99), Color(red: 0.07, green: 0.65, blue: 0.93)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+            .frame(width: size, height: size)
+            .mask {
+                VStack(spacing: gap) {
+                    ForEach(0..<2, id: \.self) { _ in
+                        HStack(spacing: gap) {
+                            Rectangle().frame(width: pane, height: pane)
+                            Rectangle().frame(width: pane, height: pane)
+                        }
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 1.5))
+    }
+}
+
+/// Same geometry as the real icon, with the lower square a soft grey so it doesn't read as a black block.
+struct TaskViewIcon: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(LinearGradient(colors: [Color(white: 0.55), Color(white: 0.4)], startPoint: .top, endPoint: .bottom))
+                .frame(width: 17, height: 15)
+                .offset(x: -3, y: 3)
+            RoundedRectangle(cornerRadius: 2)
+                .fill(LinearGradient(colors: [.white.opacity(0.96), Color(white: 0.9).opacity(0.78)], startPoint: .top, endPoint: .bottom))
+                .frame(width: 17, height: 15)
+                .offset(x: 3, y: -3)
+        }
+        .frame(width: 23, height: 23)
+    }
+}
+
+// MARK: - settings window
+
+final class SettingsWindow {
+    static let shared = SettingsWindow()
+    private var window: ExplorerWindow?   // reused: a borderless window that may take the keyboard
+
+    func show() {
+        Settings.shared.refresh()
+        if window == nil {
+            let window = ExplorerWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 460), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.title = "Taskbar settings"
+            window.isReleasedWhenClosed = false
+            window.isMovableByWindowBackground = true
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.hasShadow = true
+            window.contentView = NSHostingView(rootView: SettingsView(settings: .shared) { [weak self] in self?.window?.orderOut(nil) })
+            window.center()
+            self.window = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+}
+
+private struct SettingsView: View {
+    @ObservedObject var settings: Settings
+    let close: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Settings").font(Theme.font(13)).padding(.bottom, 12)
+                HStack(spacing: 10) {
+                    Glyph(code: 0xE771, fallback: "paintbrush")
+                    Text("Personalization")
+                    Spacer()
+                }
+                .padding(.horizontal, 10).frame(height: 34)
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                Spacer()
+            }
+            .padding(14).frame(width: 200)
+
+            ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    Text("Personalization").font(Theme.font(26))
+                    Spacer()
+                    Button(action: close) { Glyph(code: 0xE8BB, fallback: "xmark", size: 11).frame(width: 36, height: 28).contentShape(Rectangle()) }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityLabel("Close settings")
+                }
+                Text("Theme").font(Theme.font(14))
+                HStack(spacing: 16) {
+                    card("Windows 10", chosen: !settings.windows11, windows11: false)
+                    card("Windows 11 (dark)", chosen: settings.windows11, windows11: true)
+                }
+                Toggle(isOn: Binding(get: { settings.startsAtLogin }, set: settings.setStartAtLogin)) {
+                    Text("Start the taskbar when you log in").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .toggleStyle(.switch)
+                .padding(14)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+                Divider()
+                if !peopleTBCharacterIDs.isEmpty { PeopleTBSettingsSection() }
+                Spacer()
+            }
+            }
+            .padding(20)
+        }
+        .buttonStyle(.plain)
+        .font(Theme.font(13))
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+        .background(Color(white: 0.125))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.14)))
+    }
+
+    private func card(_ title: String, chosen: Bool, windows11: Bool) -> some View {
+        Button { settings.choose(windows11: windows11) } label: {
+            VStack(spacing: 8) {
+                Group {
+                    if windows11, let url = Bundle.main.url(forResource: "win11-wallpaper", withExtension: "jpg"), let picture = NSImage(contentsOf: url) {
+                        Image(nsImage: picture).resizable().scaledToFill()
+                    } else {
+                        Color(red: 0, green: 0.35, blue: 0.62)
+                    }
+                }
+                .frame(width: 220, height: 124).clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(chosen ? Color(red: 0.38, green: 0.8, blue: 1) : .clear, lineWidth: 3))
+                Text(title)
+            }
+        }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+// MARK: - taskbar
+
+/// Start, search, Task View and apps centred together; the tray stays at the right.
+struct Windows11Bar: View {
+    let bar: Bar
+    @ObservedObject var model: AppModel
+    @ObservedObject var popup: Popup
+
+    var body: some View {
+        // shortcut: with very many apps the centred group can run under the tray; add overflow if it happens.
+        ZStack {
+            HStack(spacing: 4) {
+                square("Start", lit: popup.id == "start", action: bar.toggleStart) { Windows11Logo() }
+                Button(action: bar.toggleStart) {
+                    HStack(spacing: 8) {
+                        Glyph(code: 0xE721, fallback: "magnifyingglass", size: 14)
+                        Text("Search").font(Theme.font(13)).offset(y: -1)   // Segoe sits low on macOS
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .foregroundStyle(Color(white: 0.8))
+                    .frame(width: 200, height: 32)
+                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.08)))
+                }
+                square("Task view") {
+                    bar.popup.close()
+                    NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mission Control.app"))
+                } label: { TaskViewIcon() }
+                ForEach(model.items) { AppButton(bar: bar, model: model, item: $0) }
+            }
+            .fixedSize()
+            HStack(spacing: 0) {
+                Spacer()
+                TrayView(bar: bar, tray: bar.tray)
+            }
+        }
+    }
+
+    private func square<Label: View>(_ title: String, lit: Bool = false, action: @escaping () -> Void, @ViewBuilder label: () -> Label) -> some View {
+        Button(action: action) {
+            label().frame(width: 40, height: 40).hoverFill(lit ? Theme.hover : .clear)
+        }
+        .buttonStyle(PressDip())
+        .accessibilityLabel(title)
+    }
+}
+
+// MARK: - Start menu
+
+/// Newest files directly inside `folders`, for the Recommended section.
+func recentFiles(in folders: [URL], limit: Int, hiding hidden: Set<String> = []) -> [(url: URL, date: Date)] {
+    let keys: Set<URLResourceKey> = [.isDirectoryKey, .contentModificationDateKey]
+    return folders.flatMap { folder in
+        (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)) ?? []
+    }
+    .compactMap { url -> (url: URL, date: Date)? in
+        guard !hidden.contains(url.path), let values = try? url.resourceValues(forKeys: keys), values.isDirectory != true,
+              let date = values.contentModificationDate else { return nil }
+        return (url, date)
+    }
+    .sorted { $0.date > $1.date }
+    .prefix(limit).map { $0 }
+}
+
+/// Runs of an already sorted list that share a first letter; anything else goes under "#".
+func letterGroups(_ names: [String]) -> [(letter: String, range: Range<Int>)] {
+    var groups: [(letter: String, range: Range<Int>)] = []
+    for (i, name) in names.enumerated() {
+        let first = name.folding(options: .diacriticInsensitive, locale: nil).first
+        let letter = first.map { $0.isLetter ? $0.uppercased() : "#" } ?? "#"
+        if groups.last?.letter == letter { groups[groups.count - 1].range = groups[groups.count - 1].range.lowerBound..<(i + 1) }
+        else { groups.append((letter, i..<(i + 1))) }
+    }
+    return groups
+}
+
+/// The Start menu's category names, from an app's Mac category.
+func windowsCategory(_ uti: String?) -> String {
+    let kind = uti?.replacingOccurrences(of: "public.app-category.", with: "") ?? ""
+    if kind.hasSuffix("games") { return "Games" }
+    switch kind {
+    case "productivity", "business", "finance": return "Productivity"
+    case "developer-tools": return "Developer Tools"
+    case "graphics-design", "photography", "video", "music": return "Creativity"
+    case "entertainment", "sports": return "Entertainment"
+    case "social-networking": return "Social"
+    case "utilities": return "Utilities & tools"
+    case "news", "reference", "books", "education", "weather", "travel", "navigation": return "Information & reading"
+    default: return "Other"
+    }
+}
+
+/// What Pinned shows before anything has been pinned by hand.
+let defaultStartPins = ["/Applications/Safari.app", "/System/Applications/Mail.app", "/System/Applications/Calendar.app",
+    "/System/Applications/Photos.app", "/System/Applications/Music.app", "/System/Applications/App Store.app",
+    "/System/Applications/Notes.app", "/System/Applications/Reminders.app", "/System/Applications/Maps.app",
+    "/System/Applications/Messages.app", "/System/Applications/Calculator.app", "/System/Applications/System Settings.app",
+    "/System/Applications/TextEdit.app", "/System/Applications/Preview.app", "/System/Applications/Weather.app",
+    "/System/Applications/Clock.app", "/System/Applications/FaceTime.app", "/System/Applications/Utilities/Terminal.app"]
+    .filter { FileManager.default.fileExists(atPath: $0) }
+
+struct Windows11Start: View {
+    let bar: Bar
+    @ObservedObject var start: StartModel
+    @State private var allRecent = false
+    @AppStorage("startView") private var layout = "Category"
+    @State private var categories: [(name: String, apps: [InstalledApp])] = []
+    @State private var openCategory: String?
+    @State private var recent: [(url: URL, date: Date)] = []
+    @FocusState private var searching: Bool
+
+    private var found: [InstalledApp] { matches(start.apps, start.query) { $0.name } }
+    private var pins: [String] { start.tiles.isEmpty ? Array(defaultStartPins.prefix(16)) : start.tiles }
+    private static let columns = Array(repeating: GridItem(.fixed(96), spacing: 0), count: 8)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Glyph(code: 0xE721, fallback: "magnifyingglass", size: 15)
+                TextField("Search for apps, settings, and documents", text: $start.query)
+                    .textFieldStyle(.plain)
+                    .font(Theme.font(13))
+                    .focused($searching)
+                    .onSubmit { if let first = found.first { open(first.url) } }
+            }
+            .padding(.horizontal, 14).frame(height: 32)
+            .background(Color.black.opacity(0.22), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.09)))
+            .padding(.horizontal, 32).padding(.top, 16).padding(.bottom, 16)
+            Color.white.opacity(0.06).frame(height: 1)
+
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if !start.query.isEmpty {
+                        heading("Results", button: nil) {}.padding(.top, 28)
+                        ForEach(found) { row($0) }
+                    } else {
+                        heading("Pinned", button: nil) {}.padding(.top, 28)
+                        LazyVGrid(columns: Self.columns, spacing: 0) {
+                            ForEach(pins, id: \.self) { tile(InstalledApp(url: URL(fileURLWithPath: $0))) }
+                        }
+                        heading("Recommended", button: recent.count > 6 ? (allRecent ? "‹  Show less" : "Show all  ›") : nil) { allRecent.toggle() }
+                            .padding(.top, 36)
+                        recommended(allRecent ? recent : Array(recent.prefix(6))).padding(.horizontal, 48)
+                        heading("All", button: "View: \(layout)  ⌄") {
+                            WindowsMenu.shared.show(["Category", "Grid", "List"].map { name in
+                                MenuEntry(name, checked: layout == name) { layout = name; openCategory = nil }
+                            }, light: false)
+                        }.padding(.top, 40)
+                        allApps
+                    }
+                }
+                .padding(.bottom, 16)
+            }
+
+            footer
+        }
+        .buttonStyle(.plain)
+        .onAppear {
+            searching = true
+            categories = Dictionary(grouping: start.apps) {
+                windowsCategory(Bundle(url: $0.url)?.object(forInfoDictionaryKey: "LSApplicationCategoryType") as? String)
+            }.map { (name: $0.key, apps: $0.value) }.sorted { ($1.apps.count, $0.name) < ($0.apps.count, $1.name) }
+            loadRecent()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.panel)
+    }
+
+    @ViewBuilder private var allApps: some View {
+        if layout == "Category" { categoryView } else { letterView }
+    }
+
+    /// Every app under its first letter, numbers and symbols together first.
+    private var letterView: some View {
+        ForEach(letterGroups(start.apps.map(\.name)), id: \.letter) { group in
+            let apps = start.apps[group.range]
+            Text(group.letter).font(Theme.font(13)).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 67).frame(height: 36)
+            if layout == "Grid" {
+                LazyVGrid(columns: Self.columns, spacing: 0) { ForEach(apps) { tile($0) } }
+            } else {
+                ForEach(apps) { row($0) }
+            }
+        }
+    }
+
+    /// Four cards a row; a card's small cluster opens the rest of that category.
+    @ViewBuilder private var categoryView: some View {
+        if let open = categories.first(where: { $0.name == openCategory }) {
+            heading(open.name, button: "‹  Back") { openCategory = nil }
+            LazyVGrid(columns: Self.columns, spacing: 0) { ForEach(open.apps) { tile($0) } }
+        } else {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(156), spacing: 26), count: 4), spacing: 18) {
+                ForEach(categories, id: \.name) { category in
+                    VStack(spacing: 10) {
+                        card(category.name, category.apps)
+                            .frame(width: 156, height: 156)
+                            .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08)))
+                        Text(category.name).font(Theme.font(12)).lineLimit(1)
+                    }
+                }
+            }
+        }
+    }
+
+    private func card(_ name: String, _ apps: [InstalledApp]) -> some View {
+        let big = apps.count > 4 ? 3 : apps.count
+        return LazyVGrid(columns: Array(repeating: GridItem(.fixed(64), spacing: 6), count: 2), spacing: 6) {
+            ForEach(apps.prefix(big)) { app in
+                Button { open(app.url) } label: {
+                    Image(nsImage: app.icon).resizable().frame(width: 34, height: 34).frame(width: 64, height: 64).hoverFill()
+                }
+                .accessibilityLabel(app.name)
+                .winMenu { start.pinEntries(app.id, bar: bar) }
+            }
+            if apps.count > big {
+                Button { openCategory = name } label: {
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(16), spacing: 2), count: 2), spacing: 2) {
+                        ForEach(apps.dropFirst(big).prefix(4)) { Image(nsImage: $0.icon).resizable().frame(width: 16, height: 16) }
+                    }
+                    .frame(width: 64, height: 64).hoverFill()
+                }
+                .accessibilityLabel("All \(name) apps")
+            }
+        }
+    }
+
+    /// Files taken off Recommended stay where they are on disk.
+    private var hiddenRecent: Set<String> { Set(UserDefaults.standard.stringArray(forKey: "hiddenRecent") ?? []) }
+
+    private func loadRecent() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        recent = recentFiles(in: ["Desktop", "Documents", "Downloads"].map { home.appendingPathComponent($0) }, limit: 18, hiding: hiddenRecent)
+    }
+
+    private func removeFromRecent(_ url: URL) {
+        UserDefaults.standard.set(Array(hiddenRecent.union([url.path])), forKey: "hiddenRecent")
+        loadRecent()   // the next newest file moves up into the gap
+    }
+
+    private func heading(_ title: String, button: String?, action: @escaping () -> Void) -> some View {
+        HStack {
+            Text(title).font(Theme.font(13)).bold()
+            Spacer()
+            if let button {
+                Button(action: action) {
+                    Text(button).padding(.horizontal, 10).frame(height: 24)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.white.opacity(0.07)))
+                }
+            }
+        }
+        .padding(.horizontal, 63).padding(.bottom, 16)
+    }
+
+    private func open(_ url: URL) {
+        bar.popup.close()
+        if url.lastPathComponent == "Finder.app" { Explorer.shared.show() } else { NSWorkspace.shared.open(url) }
+    }
+
+    private func tile(_ app: InstalledApp) -> some View {
+        Button { open(app.url) } label: {
+            VStack(spacing: 9) {
+                Image(nsImage: app.icon).resizable().frame(width: 38, height: 38)
+                Text(app.name).font(Theme.font(11.5)).lineLimit(1)
+            }
+            .padding(.horizontal, 4).frame(width: 96, height: 84).hoverFill()
+        }
+        .winMenu { start.pinEntries(app.id, bar: bar) }
+    }
+
+    private func recommended(_ files: [(url: URL, date: Date)]) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 6) {
+            ForEach(files, id: \.url) { file in
+                Button { open(file.url) } label: {
+                    HStack(spacing: 12) {
+                        Image(nsImage: Files.icon(FileEntry(url: file.url, name: "", modified: nil, type: "", size: nil, isFolder: false)))
+                            .resizable().scaledToFit().frame(width: 30, height: 30)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(file.url.lastPathComponent).lineLimit(1)
+                            Text(file.date, format: .relative(presentation: .named)).foregroundStyle(.secondary).font(Theme.font(11))
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12).frame(height: 50).hoverFill()
+                }
+                .winMenu {
+                    [MenuEntry("Open") { open(file.url) }, MenuEntry("Remove from this list") { removeFromRecent(file.url) }]
+                }
+            }
+        }
+    }
+
+    private func row(_ app: InstalledApp) -> some View {
+        Button { open(app.url) } label: {
+            HStack(spacing: 14) {
+                Image(nsImage: app.icon).resizable().frame(width: 28, height: 28)
+                Text(app.name).font(Theme.font(12)).lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 14).frame(height: 40).hoverFill()
+        }
+        .padding(.horizontal, 61)
+        .winMenu { start.pinEntries(app.id, bar: bar) }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Button { open(URL(fileURLWithPath: "/System/Library/PreferencePanes/Accounts.prefPane")) } label: {
+                HStack(spacing: 12) {
+                    Glyph(code: 0xE77B, fallback: "person", size: 15)
+                        .frame(width: 30, height: 30).background(Color(white: 0.85), in: Circle()).foregroundStyle(.black)
+                    Text(NSFullUserName())
+                }
+                .padding(.horizontal, 12).frame(height: 40).hoverFill()
+            }
+            Spacer()
+            Button {
+                WindowsMenu.shared.show([MenuEntry("Sleep") { sleepNow() }, MenuEntry("Shut down") { power("aevtrsdn") },
+                                         MenuEntry("Restart") { power("aevtrrst") }], light: false)
+            } label: {
+                Glyph(code: 0xE7E8, fallback: "power").frame(width: 40, height: 40).hoverFill()
+            }
+            .accessibilityLabel("Power")
+        }
+        .padding(.horizontal, 52).frame(height: 64)
+        .background(Color.black.opacity(0.22))
+        .overlay(alignment: .top) { Color.white.opacity(0.07).frame(height: 1) }
+    }
+}
