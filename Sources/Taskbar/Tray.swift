@@ -231,14 +231,14 @@ struct TrayView: View {
                 // Without this permission there are no window previews, minimizing or resizing.
                 Button { openSettings("com.apple.preference.security?Privacy_Accessibility") } label: {
                     HStack(spacing: 6) { Glyph(code: 0xE7BA, fallback: "exclamationmark.triangle"); Text("Accessibility is off") }
-                        .foregroundStyle(.yellow).padding(.horizontal, 8).frame(height: barHeight).hoverFill()
+                        .foregroundStyle(.yellow).padding(.horizontal, 8).frame(height: barHeight).trayFill()
                 }
             }
             // Windows 10 (as asked) keeps the chosen icons before the chevron; Windows 11 puts them after it.
             if !isWindows11 { keptIcons }
             if !tray.extras.isEmpty {
                 Button { bar.popup.id == "overflow" ? bar.popup.close() : bar.showOverflow() } label: {
-                    Glyph(code: 0xE70E, fallback: "chevron.up", size: 12).frame(width: 24, height: barHeight).hoverFill()
+                    Glyph(code: 0xE70E, fallback: "chevron.up", size: 12).frame(width: 24, height: barHeight).trayFill()
                 }
                 .background(GeometryReader { geo in
                     // The tray is flush with the right edge, so measure from its own right side.
@@ -250,7 +250,7 @@ struct TrayView: View {
             if isWindows11 { keptIcons }
             // Windows 10 puts the battery before Wi-Fi and sound; Windows 11 after them, lit as one group.
             if isWindows11 {
-                HStack(spacing: 0) { wifiButton; volumeButton; batteryButton }.padding(.horizontal, 2).hoverFill()
+                HStack(spacing: 0) { wifiButton; volumeButton; batteryButton }.padding(.horizontal, 2).trayFill()
             } else {
                 batteryButton; wifiButton; volumeButton
             }
@@ -274,7 +274,7 @@ struct TrayView: View {
                     }
                 }
                 .animation(.easeOut(duration: 0.25), value: tray.doNotDisturb)
-                .padding(.horizontal, isWindows11 ? 8 : 6).frame(height: barHeight).hoverFill()
+                .padding(.horizontal, isWindows11 ? 8 : 6).frame(height: barHeight).trayFill()
             }
             // Windows 11 has no separate action center button.
             if !isWindows11 { icon(0xE7E7, "message", "Notifications", action: showNotifications) }
@@ -566,7 +566,7 @@ private struct WiFiPage: View {
 
 /// Windows 11's quick settings. macOS offers no safe switch for most of these, so a tile
 /// opens the matching settings page; it lights up to show what is on.
-private struct QuickSettings: View {
+struct QuickSettings: View {
     @ObservedObject var tray: TrayModel
     let open: (String) -> Void
     @State private var brightness = Brightness.builtin.flatMap(Brightness.get) ?? 0
@@ -711,7 +711,7 @@ private func useOutput(_ id: AudioDeviceID) {
 }
 
 /// Windows 11's "Sound output" page of quick settings.
-private struct SoundPage: View {
+struct SoundPage: View {
     @ObservedObject var tray: TrayModel
     let back: () -> Void
     let open: (String) -> Void
@@ -824,7 +824,7 @@ private struct UnreadCircle: View {
     }
 }
 
-private struct CalendarFlyout: View {
+struct CalendarFlyout: View {
     @ObservedObject var tray: TrayModel
     var body: some View {
         VStack(alignment: .leading) {
@@ -852,7 +852,8 @@ private struct ExtraButton: View {
             DispatchQueue.global().async { AXUIElementPerformAction(extra.element, kAXPressAction as CFString) }
         } label: {
             Image(nsImage: extra.icon).resizable().frame(width: 16, height: 16)
-                .frame(width: size.width, height: size.height).hoverFill()
+                .frame(width: size.width, height: size.height)
+                .modifier(HoverFill(inset: isWindows11 && size.height == barHeight ? 4 : 0))
         }
         .buttonStyle(.plain)
         .highPriorityGesture(DragGesture(minimumDistance: 4)

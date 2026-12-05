@@ -31,6 +31,11 @@ if arguments.contains("--watchdog-restore") {
     if !otherInstanceRunning() { dock.restore(); desktop.restore(); arranger.restore(); recycleBin.remove(); cursors.restore(); lockScreen.restore(); wallpaper.restore() }
     exit(0)
 }
+if let i = arguments.firstIndex(of: "--snapshot"), i + 1 < arguments.count {
+    _ = NSApplication.shared
+    snapshot(into: URL(fileURLWithPath: arguments[i + 1]))
+    exit(0)
+}
 if arguments.contains("--selftest") {
     selfTest()
     exit(0)

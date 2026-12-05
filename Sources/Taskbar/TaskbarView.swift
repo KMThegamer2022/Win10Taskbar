@@ -34,16 +34,19 @@ struct Glyph: View {
 /// Square-cornered Windows hover highlight.
 struct HoverFill: ViewModifier {
     var base = Color.clear
+    var inset: CGFloat = 0   // the highlight stops short of the top and bottom; clicks still land there
     @State private var over = false
     func body(content: Content) -> some View {
-        content.background(over ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: isWindows11 ? 5 : 0))
-            .background(base, in: RoundedRectangle(cornerRadius: isWindows11 ? 5 : 0))
+        content.background(RoundedRectangle(cornerRadius: isWindows11 ? 5 : 0).fill(over ? Theme.hover : .clear).padding(.vertical, inset))
+            .background(RoundedRectangle(cornerRadius: isWindows11 ? 5 : 0).fill(base).padding(.vertical, inset))
             .animation(.easeOut(duration: 0.08), value: over)
             .contentShape(Rectangle()).onHover { over = $0 }
     }
 }
 extension View {
     func hoverFill(_ base: Color = .clear) -> some View { modifier(HoverFill(base: base)) }
+    /// Windows 11's tray highlights are 40 high on its 48 bar.
+    func trayFill() -> some View { modifier(HoverFill(inset: isWindows11 ? 4 : 0)) }
 }
 
 /// Only the Start menu may take the keyboard. If the bar could, macOS would hand it focus
