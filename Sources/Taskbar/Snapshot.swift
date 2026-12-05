@@ -47,6 +47,9 @@ func snapshot(into folder: URL) {
         draw("sound", 360, 387, SoundPage(tray: bar.tray, back: {}, open: { _ in }))
         draw("calendar", 280, 330, CalendarFlyout(tray: bar.tray))
         draw("notifications", 360, win11 ? 968 : 1040, NotificationPanel(store: bar.tray.store, doNotDisturb: false) {})
+        draw("menu", 200, win11 ? 109 : 97, MenuView(entries: [MenuEntry("Google Chrome") {}, MenuEntry("Pin to taskbar") {}, .separator, MenuEntry("Close window") {}],
+                                                   light: false, state: MenuState()).modifier(Flyout()))
+        draw("tooltip", 140, win11 ? 30 : 24, TooltipView(text: "File Explorer"))
         draw("overflow", 208, 88, OverflowGrid(bar: bar, tray: bar.tray, columns: 5))
     }
 }

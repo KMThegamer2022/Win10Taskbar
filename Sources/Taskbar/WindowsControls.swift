@@ -38,11 +38,23 @@ func menuStep(_ selectable: [Bool], from: Int?, by: Int) -> Int? {
 
 // MARK: - menu
 
-private final class MenuState: ObservableObject {
+private var menuRow: CGFloat { isWindows11 ? 32 : 28 }
+
+/// Tooltips: a rounded card in Windows 11, a square box in Windows 10.
+struct TooltipView: View {
+    let text: String
+    var body: some View {
+        let label = Text(text).lineLimit(1).frame(maxWidth: .infinity, maxHeight: .infinity)
+        if isWindows11 { label.background(Theme.flyout).modifier(Flyout()) }
+        else { label.background(Color(white: 0.17)).border(Color(white: 0.46)) }
+    }
+}
+
+final class MenuState: ObservableObject {
     @Published var highlighted: Int?
 }
 
-private struct MenuView: View {
+struct MenuView: View {
     let entries: [MenuEntry]
     let light: Bool
     @ObservedObject var state: MenuState
@@ -51,7 +63,7 @@ private struct MenuView: View {
         VStack(spacing: 0) {
             ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                 if entry.action == nil {
-                    Color.gray.opacity(0.4).frame(height: 1).padding(.vertical, 3).padding(.horizontal, 10)
+                    Color.gray.opacity(isWindows11 ? 0.25 : 0.4).frame(height: 1).padding(.vertical, 3).padding(.horizontal, isWindows11 ? 0 : 10)
                 } else {
                     Button { WindowsMenu.shared.choose(index) } label: {
                         HStack(spacing: 8) {
@@ -60,8 +72,11 @@ private struct MenuView: View {
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 8)
-                        .frame(height: 28)
-                        .background(state.highlighted == index ? Color.gray.opacity(light ? 0.3 : 0.35) : .clear)
+                        .frame(height: menuRow)
+                        // Windows 11 rounds the highlight and keeps it off the menu's edges.
+                        .background(state.highlighted == index ? (isWindows11 ? Theme.hover : Color.gray.opacity(light ? 0.3 : 0.35)) : .clear,
+                                    in: RoundedRectangle(cornerRadius: isWindows11 ? 4 : 0))
+                        .padding(.horizontal, isWindows11 ? 4 : 0)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -72,8 +87,8 @@ private struct MenuView: View {
         }
         .padding(.vertical, 3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Color(white: light ? 0.94 : 0.17).opacity(isWindows11 ? 0.65 : 1))
-        .border(Color(white: light ? 0.7 : 0.35))
+        .background(isWindows11 ? Theme.flyout : Color(white: light ? 0.94 : 0.17))
+        .border(isWindows11 ? .clear : Color(white: light ? 0.7 : 0.35))   // Flyout draws Windows 11's
         .foregroundStyle(light ? Color.black : .white)
     }
 }
@@ -93,7 +108,7 @@ final class WindowsMenu {
         self.entries = entries
         state.highlighted = nil
         let widest = entries.map { ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width }.max() ?? 0
-        let size = CGSize(width: max(180, widest + 70), height: entries.reduce(6) { $0 + ($1.action == nil ? 7 : 28) })
+        let size = CGSize(width: max(180, widest + 70), height: entries.reduce(6) { $0 + ($1.action == nil ? 7 : menuRow) })
         // The Windows 11 theme is dark everywhere.
         let panel = makePanel(MenuView(entries: entries, light: light && !isWindows11, state: state).modifier(Flyout()),
                               frame: NSRect(origin: menuOrigin(at: point, size: size, screen: screen), size: size))
@@ -206,9 +221,8 @@ final class Tooltip {
         guard let screen = NSScreen.underMouse?.frame else { return }
         let mouse = NSEvent.mouseLocation
         let width = min(360, (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width + 22)
-        let size = CGSize(width: width, height: 24)
-        let panel = makePanel(Text(text).lineLimit(1).frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(Color(white: 0.17)).border(Color(white: 0.46)),
+        let size = CGSize(width: width, height: isWindows11 ? 30 : 24)
+        let panel = makePanel(TooltipView(text: text),
                               frame: NSRect(origin: menuOrigin(at: CGPoint(x: mouse.x, y: mouse.y - 18), size: size, screen: screen), size: size))
         panel.level = .popUpMenu
         panel.ignoresMouseEvents = true

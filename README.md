@@ -26,3 +26,5 @@ Publishing an update (needs the same signing certificate as earlier releases, or
 
 Windows, its logos, icons, fonts, cursors and wallpapers belong to Microsoft. This is an unofficial
 fan project, not affiliated with or endorsed by Microsoft.
+
+`./snapshot.sh <folder>` draws every surface offscreen at one pixel per point, to compare with Windows screenshots.
