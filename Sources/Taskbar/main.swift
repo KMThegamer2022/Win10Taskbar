@@ -199,13 +199,18 @@ func selfTest() {
     check(["folder", "note.txt", "a.zip", "photo.png", "thing.xyz"].map { DesktopIcons.kind(of: url($0)) } == ["folder", "text", "zip", nil, "generic"], "desktop kinds")
     check(NSWorkspace.shared.setIcon(sample, forFile: url("mine.txt").path), "user's own icon set up")
     let icons = DesktopIcons(folders: [inside, temp.appendingPathComponent("Downloads")], recordURL: temp.appendingPathComponent("record.json"), icon: { _ in sample })
+    let old = Date(timeIntervalSince1970: 1_000_000_000)
+    for name in ["folder", "a.zip", "thing.xyz"] { try? files.setAttributes([.modificationDate: old], ofItemAtPath: url(name).path) }
+    let dated = { ["folder", "a.zip", "thing.xyz"].allSatisfy { (try? files.attributesOfItem(atPath: url($0).path))?[.modificationDate] as? Date == old } }
     icons.apply()
     icons.apply()
+    check(dated(), "adding icons leaves date modified alone")
     check(["folder", "note.txt", "a.zip", "thing.xyz"].allSatisfy { DesktopIcons.hasCustomIcon(url($0)) }, "desktop icons applied")
     check(!DesktopIcons.hasCustomIcon(url("photo.png")), "pictures keep their thumbnail")
     check(DesktopIcons.hasCustomIcon(other) && !DesktopIcons.hasCustomIcon(url("project")), "second folder done, git project skipped")
     try? files.moveItem(at: url("note.txt"), to: url("renamed.txt"))
     icons.restore()
+    check(dated(), "removing icons leaves date modified alone")
     check(["folder", "renamed.txt", "a.zip", "thing.xyz"].allSatisfy { !DesktopIcons.hasCustomIcon(url($0)) }, "desktop icons removed, also after rename")
     check(!DesktopIcons.hasCustomIcon(other), "second folder restored")
     check(DesktopIcons.hasCustomIcon(url("mine.txt")), "user's own icon untouched")

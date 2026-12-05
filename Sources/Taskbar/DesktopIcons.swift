@@ -40,6 +40,15 @@ final class DesktopIcons {
         return "generic"
     }
 
+    /// Setting an icon counts as an edit to macOS, so the person's own "date modified" is put back.
+    static func setIconKeepingDate(_ icon: NSImage?, _ url: URL) -> Bool {
+        let files = FileManager.default
+        let date = (try? files.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        let done = NSWorkspace.shared.setIcon(icon, forFile: url.path)
+        if let date { try? files.setAttributes([.modificationDate: date], ofItemAtPath: url.path) }
+        return done
+    }
+
     /// Finder's "has custom icon" flag.
     static func hasCustomIcon(_ url: URL) -> Bool {
         var info = [UInt8](repeating: 0, count: 32)
@@ -83,7 +92,7 @@ final class DesktopIcons {
         // Recorded first, so a crash can't leave an icon we don't know about.
         guard save(before + wanted.map(\.bookmark)) else { return }
         var failed: Set<Data> = []
-        for item in wanted where !NSWorkspace.shared.setIcon(item.image, forFile: item.url.path) {
+        for item in wanted where !Self.setIconKeepingDate(item.image, item.url) {
             refused.insert(item.url.path)
             failed.insert(item.bookmark)
         }
@@ -110,7 +119,7 @@ final class DesktopIcons {
                 guard let url = try? URL(resolvingBookmarkData: bookmark, options: .withoutUI, bookmarkDataIsStale: &stale),
                       FileManager.default.fileExists(atPath: url.path) else { return false }   // deleted
                 // Keep the record when removal fails, to retry next time.
-                return Self.hasCustomIcon(url) && !NSWorkspace.shared.setIcon(nil, forFile: url.path)
+                return Self.hasCustomIcon(url) && !Self.setIconKeepingDate(nil, url)
             }
             if !left.isEmpty { NSLog("Could not restore %d desktop icons", left.count) }
             _ = save(left)
