@@ -217,6 +217,9 @@ func selfTest() {
     check((try? String(contentsOf: url("renamed.txt"), encoding: .utf8)) == "x", "file contents untouched")
     try? files.removeItem(at: temp)
 
+    let win = { (x: CGFloat) -> [[String: Any]] in [[kCGWindowNumber as String: 7, kCGWindowBounds as String: ["X": x, "Y": CGFloat(0), "Width": CGFloat(10), "Height": CGFloat(10)]]] }
+    check(windowsSignature(win(1), front: 1) == windowsSignature(win(1), front: 1) && windowsSignature(win(1), front: 1) != windowsSignature(win(2), front: 1)
+          && windowsSignature(win(1), front: 1) != windowsSignature(win(1), front: 2), "window changes are noticed")
     check([nil, "", "0", "3", "12", "•"].map(badgeText) == [nil, nil, nil, "3", "9+", ""], "badge text")
     check(unreadTotal([]) == nil && unreadTotal(["", "3"]) == "4" && unreadTotal(["9+", "1"]) == "9+", "unread total")
     check(mediaKey(data1: 0x00000A00)?.key == .volumeUp && mediaKey(data1: 0x00070B00)?.down == false && mediaKey(data1: 0x00100A00) == nil, "media key decoding")

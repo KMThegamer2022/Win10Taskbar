@@ -134,12 +134,18 @@ final class TrayModel: ObservableObject {
         store.arrived = { [weak self] notice in if self?.doNotDisturb == false { self?.toasts.show(notice) } }
         store.reload()   // what's already there is not news
         scanExtras()
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                // A new app puts its menu bar item up a moment after it launches.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.scanExtras() }
+            }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             guard let self else { return }
             now = Date()
             trusted = AXIsProcessTrusted()
             ticks += 1
-            if ticks % 3 == 0 { scanExtras() }
+            if ticks % 15 == 0 { scanExtras() }   // asks every process; apps coming and going rescan at once
             DispatchQueue.global(qos: .utility).async {
                 let on = focusIsOn()
                 DispatchQueue.main.async { if on != self.doNotDisturb { self.doNotDisturb = on } }

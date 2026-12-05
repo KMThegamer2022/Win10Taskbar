@@ -328,11 +328,18 @@ final class TitleBars {
         }
     }
 
+    private var signature = 0
+
     private func update() {
         guard let primary = NSScreen.screens.first else { return }
         tick += 1
         let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let order = onScreen.compactMap { $0[kCGWindowNumber as String] as? CGWindowID }
+        // Asking every window about itself is the costly part: at once if a window moved, opened or
+        // changed places, otherwise twice a second to catch titles.
+        let now = windowsSignature(onScreen, front: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+        guard now != signature || tick % 5 == 0 else { return }
+        signature = now
         let visible = Set(order)
         var seen: Set<CGWindowID> = []
         // Only apps with something on screen are asked, and a hung one may not hold up the rest.
@@ -581,4 +588,16 @@ final class TitleBars {
                          fade: (1, 0), duration: 0.17, curve: (0.4, 0, 1, 1))
         }
     }
+}
+
+/// Changes whenever a window on screen opens, closes, moves, resizes or restacks, or another app comes forward.
+func windowsSignature(_ windows: [[String: Any]], front: pid_t) -> Int {
+    var hash = Hasher()
+    hash.combine(front)
+    for window in windows {
+        hash.combine(window[kCGWindowNumber as String] as? Int)
+        let bounds = window[kCGWindowBounds as String] as? [String: CGFloat] ?? [:]
+        for key in ["X", "Y", "Width", "Height"] { hash.combine(bounds[key]) }
+    }
+    return hash.finalize()
 }
