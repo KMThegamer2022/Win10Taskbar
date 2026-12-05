@@ -150,7 +150,7 @@ struct Flyout: ViewModifier {
 
 /// The Start button's four panes: one light-to-deep blue sweep across all of them, with a hairline gap.
 struct Windows11Logo: View {
-    var size: CGFloat = 23
+    var size: CGFloat = 24
     var body: some View {
         let gap = size / 23, pane = (size - gap) / 2
         LinearGradient(colors: [Color(red: 0.6, green: 0.91, blue: 0.99), Color(red: 0.07, green: 0.65, blue: 0.93)],
@@ -301,13 +301,13 @@ struct Windows11Bar: View {
                 square("Start", lit: popup.id == "start", action: bar.toggleStart) { Windows11Logo() }
                 Button(action: bar.toggleStart) {
                     HStack(spacing: 8) {
-                        Glyph(code: 0xE721, fallback: "magnifyingglass", size: 14)
-                        Text("Search").font(Theme.font(13)).offset(y: -1)   // Segoe sits low on macOS
+                        Glyph(code: 0xE721, fallback: "magnifyingglass", size: 16).frame(width: 16)
+                        Text("Search").font(Theme.font(14)).offset(y: -1)   // Segoe sits low on macOS
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 13)
                     .foregroundStyle(Color(white: 0.8))
-                    .frame(width: 200, height: 32)
+                    .frame(width: 220, height: 32)
                     .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
                     .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.08)))
                 }
@@ -379,6 +379,24 @@ func windowsCategory(_ uti: String?) -> String {
     }
 }
 
+/// When a Recommended file was touched, worded the way Start words it.
+func recentLabel(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+    let seconds = now.timeIntervalSince(date)
+    if seconds < 60 { return "Just now" }
+    if seconds < 3600 { return "\(Int(seconds / 60))m ago" }
+    if calendar.isDate(date, inSameDayAs: now) { return "\(Int(seconds / 3600))h ago" }
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_GB")
+    format.calendar = calendar
+    format.timeZone = calendar.timeZone
+    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
+        format.dateFormat = "HH:mm"
+        return "Yesterday at " + format.string(from: date)
+    }
+    format.dateFormat = "d MMM"
+    return format.string(from: date)
+}
+
 /// What Pinned shows before anything has been pinned by hand.
 let defaultStartPins = ["/Applications/Safari.app", "/System/Applications/Mail.app", "/System/Applications/Calendar.app",
     "/System/Applications/Photos.app", "/System/Applications/Music.app", "/System/Applications/App Store.app",
@@ -404,16 +422,17 @@ struct Windows11Start: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Glyph(code: 0xE721, fallback: "magnifyingglass", size: 15)
+            HStack(spacing: 12) {
+                Glyph(code: 0xE721, fallback: "magnifyingglass", size: 16).frame(width: 16)
+                    .foregroundStyle(LinearGradient(colors: [Theme.rgb(110, 220, 150), Theme.rgb(40, 140, 240)], startPoint: .topLeading, endPoint: .bottomTrailing))
                 TextField("Search for apps, settings, and documents", text: $start.query)
                     .textFieldStyle(.plain)
                     .font(Theme.font(13))
                     .focused($searching)
                     .onSubmit { if let first = found.first { open(first.url) } }
             }
-            .padding(.horizontal, 14).frame(height: 32)
-            .background(Color.black.opacity(0.22), in: Capsule())
+            .padding(.horizontal, 16).frame(height: 32)
+            .background(Color.black.opacity(0.23), in: Capsule())
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.09)))
             .padding(.horizontal, 32).padding(.top, 16).padding(.bottom, 16)
             Color.white.opacity(0.06).frame(height: 1)
@@ -429,13 +448,13 @@ struct Windows11Start: View {
                             ForEach(pins, id: \.self) { tile(InstalledApp(url: URL(fileURLWithPath: $0))) }
                         }
                         heading("Recommended", button: recent.count > 6 ? (allRecent ? "‹  Show less" : "Show all  ›") : nil) { allRecent.toggle() }
-                            .padding(.top, 36)
-                        recommended(allRecent ? recent : Array(recent.prefix(6))).padding(.horizontal, 48)
+                            .padding(.top, 35)
+                        recommended(allRecent ? recent : Array(recent.prefix(6))).padding(.leading, 52).padding(.trailing, 12)
                         heading("All", button: "View: \(layout)  ⌄") {
                             WindowsMenu.shared.show(["Category", "Grid", "List"].map { name in
                                 MenuEntry(name, checked: layout == name) { layout = name; openCategory = nil }
                             }, light: false)
-                        }.padding(.top, 40)
+                        }.padding(.top, 37)
                         allApps
                     }
                 }
@@ -465,7 +484,7 @@ struct Windows11Start: View {
         ForEach(letterGroups(start.apps.map(\.name)), id: \.letter) { group in
             let apps = start.apps[group.range]
             Text(group.letter).font(Theme.font(13)).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 67).frame(height: 36)
+                .padding(.horizontal, 64).frame(height: 34).padding(.bottom, 6)
             if layout == "Grid" {
                 LazyVGrid(columns: Self.columns, spacing: 0) { ForEach(apps) { tile($0) } }
             } else {
@@ -531,17 +550,15 @@ struct Windows11Start: View {
 
     private func heading(_ title: String, button: String?, action: @escaping () -> Void) -> some View {
         HStack {
-            Text(title).font(Theme.font(13)).bold()
+            Text(title).font(Theme.font(14)).bold()
             Spacer()
             if let button {
                 Button(action: action) {
-                    Text(button).padding(.horizontal, 10).frame(height: 24)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
-                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.white.opacity(0.07)))
+                    Text(button).padding(.horizontal, 10).frame(height: 24).hoverFill()
                 }
             }
         }
-        .padding(.horizontal, 63).padding(.bottom, 16)
+        .padding(.leading, 63).padding(.trailing, 54).padding(.bottom, 16)
     }
 
     private func open(_ url: URL) {
@@ -551,25 +568,25 @@ struct Windows11Start: View {
 
     private func tile(_ app: InstalledApp) -> some View {
         Button { open(app.url) } label: {
-            VStack(spacing: 9) {
-                Image(nsImage: app.icon).resizable().frame(width: 38, height: 38)
-                Text(app.name).font(Theme.font(11.5)).lineLimit(1)
+            VStack(spacing: 4) {
+                Image(nsImage: app.icon).resizable().frame(width: 32, height: 32)
+                Text(app.name).font(Theme.font(12)).lineLimit(2).multilineTextAlignment(.center)
             }
-            .padding(.horizontal, 4).frame(width: 96, height: 84).hoverFill()
+            .padding(.horizontal, 4).padding(.top, 12).frame(width: 96, height: 84, alignment: .top).hoverFill()
         }
         .winMenu { start.pinEntries(app.id, bar: bar) }
     }
 
     private func recommended(_ files: [(url: URL, date: Date)]) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 6) {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(248), spacing: 8), count: 3), alignment: .leading, spacing: 6) {
             ForEach(files, id: \.url) { file in
                 Button { open(file.url) } label: {
                     HStack(spacing: 12) {
                         Image(nsImage: Files.icon(FileEntry(url: file.url, name: "", modified: nil, type: "", size: nil, isFolder: false)))
-                            .resizable().scaledToFit().frame(width: 30, height: 30)
+                            .resizable().scaledToFit().frame(width: 32, height: 32)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(file.url.lastPathComponent).lineLimit(1)
-                            Text(file.date, format: .relative(presentation: .named)).foregroundStyle(.secondary).font(Theme.font(11))
+                            Text(recentLabel(file.date)).foregroundStyle(.secondary).font(Theme.font(11))
                         }
                         Spacer(minLength: 0)
                     }
@@ -584,21 +601,21 @@ struct Windows11Start: View {
 
     private func row(_ app: InstalledApp) -> some View {
         Button { open(app.url) } label: {
-            HStack(spacing: 14) {
-                Image(nsImage: app.icon).resizable().frame(width: 28, height: 28)
+            HStack(spacing: 20) {
+                Image(nsImage: app.icon).resizable().frame(width: 24, height: 24)
                 Text(app.name).font(Theme.font(12)).lineLimit(1)
                 Spacer()
             }
-            .padding(.horizontal, 14).frame(height: 40).hoverFill()
+            .padding(.horizontal, 12).frame(height: 40).hoverFill()
         }
-        .padding(.horizontal, 61)
+        .padding(.horizontal, 52)
         .winMenu { start.pinEntries(app.id, bar: bar) }
     }
 
     private var footer: some View {
         HStack(spacing: 10) {
             Button { open(URL(fileURLWithPath: "/System/Library/PreferencePanes/Accounts.prefPane")) } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: 14) {
                     Glyph(code: 0xE77B, fallback: "person", size: 15)
                         .frame(width: 30, height: 30).background(Color(white: 0.85), in: Circle()).foregroundStyle(.black)
                     Text(NSFullUserName())
@@ -615,7 +632,6 @@ struct Windows11Start: View {
             .accessibilityLabel("Power")
         }
         .padding(.horizontal, 52).frame(height: 64)
-        .background(Color.black.opacity(0.22))
-        .overlay(alignment: .top) { Color.white.opacity(0.07).frame(height: 1) }
+        .overlay(alignment: .top) { Color.black.opacity(0.14).frame(height: 1) }
     }
 }

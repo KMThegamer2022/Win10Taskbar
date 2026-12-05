@@ -15,7 +15,7 @@ func snapshot(into folder: URL) {
         bar.model.refresh()
         func draw<V: View>(_ name: String, _ width: CGFloat, _ height: CGFloat, _ view: V) {
             let styled = view.environment(\.colorScheme, .dark).foregroundStyle(.white).font(Theme.font(12))
-                .frame(width: width, height: height).background(Color(white: 0.13))
+                .buttonStyle(.plain).frame(width: width, height: height).background(Color(white: 0.13))
             let host = NSHostingView(rootView: styled)
             host.sizingOptions = []
             let window = NSWindow(contentRect: NSRect(x: -9000, y: -9000, width: width, height: height), styleMask: .borderless, backing: .buffered, defer: false)
@@ -43,8 +43,8 @@ func snapshot(into folder: URL) {
         } else {
             draw("start", 648, 520, StartMenuView(bar: bar, start: bar.start))
         }
-        draw("quick", 360, 390, QuickSettings(tray: bar.tray, open: { _ in }))
-        draw("sound", 360, 390, SoundPage(tray: bar.tray, back: {}, open: { _ in }))
+        draw("quick", 360, 387, QuickSettings(tray: bar.tray, open: { _ in }))
+        draw("sound", 360, 387, SoundPage(tray: bar.tray, back: {}, open: { _ in }))
         draw("calendar", 280, 330, CalendarFlyout(tray: bar.tray))
         draw("notifications", 360, win11 ? 968 : 1040, NotificationPanel(store: bar.tray.store, doNotDisturb: false) {})
         draw("overflow", 208, 88, OverflowGrid(bar: bar, tray: bar.tray, columns: 5))

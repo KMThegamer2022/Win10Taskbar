@@ -5,10 +5,13 @@ import SwiftUI
 
 enum Theme {
     static var bar: Color { isWindows11 ? Color(white: 0.11).opacity(0.5) : Color(red: 0.063, green: 0.063, blue: 0.063).opacity(0.92) }
-    static var panel: Color { Color(white: isWindows11 ? 0.15 : 0.12).opacity(isWindows11 ? 0.62 : 0.97) }
+    static var panel: Color { isWindows11 ? rgb(41, 42, 42).opacity(0.9) : Color(white: 0.12).opacity(0.97) }
+    /// Quick settings and the hidden icons sit a shade lighter than Start.
+    static var flyout: Color { isWindows11 ? rgb(48, 49, 50).opacity(0.92) : panel }
+    static func rgb(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r / 255, green: g / 255, blue: b / 255) }
     static var hover: Color { Color.white.opacity(isWindows11 ? 0.08 : 0.12) }
     static var activeFill: Color { Color.white.opacity(isWindows11 ? 0.1 : 0.18) }
-    static var underline: Color { isWindows11 ? Color(red: 0.38, green: 0.8, blue: 1) : Color(red: 0.46, green: 0.73, blue: 0.93) }
+    static var underline: Color { isWindows11 ? rgb(76, 194, 255) : Color(red: 0.46, green: 0.73, blue: 0.93) }
     static var accent: Color { Color(red: 0, green: 0.47, blue: 0.84) }
     static func font(_ size: CGFloat) -> Font {
         let name = isWindows11 ? "SegoeUIVariableStatic-1900000-a8000" : "SegoeUI"

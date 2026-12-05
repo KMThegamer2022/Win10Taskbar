@@ -364,6 +364,11 @@ func selfTest() {
     check(sineEase(0, entering: true) == 0 && abs(sineEase(1, entering: true) - 1) < 0.001 && abs(sineEase(0.5, entering: true) + sineEase(0.5, entering: false) - 1) < 0.001, "slide easing")
     let up = slideWindow(NSRect(x: 0, y: barHeight + 12, width: 100, height: 300), from: .up, screen: NSRect(x: 0, y: 0, width: 800, height: 600))
     check(up.minY == barHeight && up.height == 312, "slide up is clipped at the taskbar")
+    var utc = Calendar(identifier: .gregorian)
+    utc.timeZone = TimeZone(identifier: "UTC")!
+    let noon = Date(timeIntervalSince1970: 1_000_000 * 86400 / 1000 * 1000 + 43200)
+    let at = { (ago: TimeInterval) in recentLabel(noon - ago, now: noon, calendar: utc) }
+    check(at(5) == "Just now" && at(660) == "11m ago" && at(7200) == "2h ago" && at(86400) == "Yesterday at 12:00" && at(5 * 86400).count <= 6, "recommended dates")
     check(Updater.isNewer("1.10", than: "1.9") && !Updater.isNewer("1.0", than: "1.0") && !Updater.isNewer("0.9", than: "1.0"), "update versions")
     check(!Updater.signedLikeUs(URL(fileURLWithPath: "/System/Applications/TextEdit.app")), "an update signed by someone else is refused")
     check(windowsCategory("public.app-category.developer-tools") == "Developer Tools" && windowsCategory("public.app-category.puzzle-games") == "Games"

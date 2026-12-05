@@ -238,7 +238,7 @@ struct TrayView: View {
             if !isWindows11 { keptIcons }
             if !tray.extras.isEmpty {
                 Button { bar.popup.id == "overflow" ? bar.popup.close() : bar.showOverflow() } label: {
-                    Glyph(code: 0xE70E, fallback: "chevron.up", size: 12).frame(width: 24, height: barHeight).trayFill()
+                    Glyph(code: 0xE70E, fallback: "chevron.up", size: 12).frame(width: isWindows11 ? 32 : 24, height: barHeight).trayFill()
                 }
                 .background(GeometryReader { geo in
                     // The tray is flush with the right edge, so measure from its own right side.
@@ -250,7 +250,7 @@ struct TrayView: View {
             if isWindows11 { keptIcons }
             // Windows 10 puts the battery before Wi-Fi and sound; Windows 11 after them, lit as one group.
             if isWindows11 {
-                HStack(spacing: 0) { wifiButton; volumeButton; batteryButton }.padding(.horizontal, 2).trayFill()
+                HStack(spacing: 0) { wifiButton; volumeButton; batteryButton }.trayFill()
             } else {
                 batteryButton; wifiButton; volumeButton
             }
@@ -316,7 +316,7 @@ struct TrayView: View {
                                   size: isWindows11 ? 18 : 22)
                 // Windows 11 shows only the icon; the percentage is in its tooltip.
                 if isWindows11 {
-                    glyph.frame(width: 24, height: barHeight)
+                    glyph.frame(width: 28, height: barHeight)
                 } else {
                     HStack(spacing: 4) { glyph; Text("\(battery.percent)%") }
                         .padding(.horizontal, 4).frame(height: barHeight).hoverFill()
@@ -329,12 +329,12 @@ struct TrayView: View {
     }
 
     private var keptIcons: some View {
-        ForEach(tray.onBar) { ExtraButton(bar: bar, tray: tray, extra: $0, size: CGSize(width: 24, height: barHeight)) }
+        ForEach(tray.onBar) { ExtraButton(bar: bar, tray: tray, extra: $0, size: CGSize(width: isWindows11 ? 32 : 24, height: barHeight)) }
     }
 
     private func icon(_ code: Int, _ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            let glyph = Glyph(code: code, fallback: symbol).frame(width: 24, height: barHeight)
+            let glyph = Glyph(code: code, fallback: symbol).frame(width: isWindows11 ? 28 : 24, height: barHeight)
             if isWindows11 { glyph.contentShape(Rectangle()) } else { glyph.hoverFill() }
         }
             .accessibilityLabel(label)
@@ -348,7 +348,7 @@ struct TrayView: View {
 
     private func showQuickSettings() {
         tray.volume = readVolume() ?? 0
-        flyout("quick", CGSize(width: 360, height: Brightness.builtin == nil ? 350 : 390), key: true) {
+        flyout("quick", CGSize(width: 360, height: Brightness.builtin == nil ? 335 : 387), key: true) {
             QuickSettings(tray: tray, open: openSettings)
         }
     }
@@ -573,6 +573,7 @@ struct QuickSettings: View {
     @StateObject var wifi = WiFiModel()
     @State var showingNetworks = false
     @State var showingSound = false
+    @State private var secondPage = false
 
     private var tiles: [(code: Int, symbol: String, name: String, on: Bool, pane: String)] {
         [(0xE709, "airplane", "Airplane mode", false, "com.apple.Network-Settings.extension"),
@@ -594,13 +595,24 @@ struct QuickSettings: View {
             else { tilesPage }
         }
         .buttonStyle(.plain)
-        .background(Theme.panel)
+        .background(Theme.flyout)
         .onAppear { wifi.refresh() }
+    }
+
+    /// Windows marks which screenful of tiles is showing at the right edge.
+    private var pageDots: some View {
+        VStack(spacing: 7) {
+            ForEach([false, true], id: \.self) { page in
+                Circle().fill(Color.white.opacity(page == secondPage ? 0.75 : 0.35)).frame(width: 4, height: 4)
+            }
+        }
+        .padding(.top, 76).padding(.trailing, 12)
+        .accessibilityHidden(true)
     }
 
     /// Wi-Fi's tile is split: the left half switches it, the arrow lists networks.
     private var wifiTile: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 9) {
             HStack(spacing: 0) {
                 Button { wifi.setPower(!wifi.power) } label: {
                     Glyph(code: 0xE701, fallback: "wifi").frame(width: 47.5, height: 48).hoverFill()
@@ -614,17 +626,17 @@ struct QuickSettings: View {
             }
             .foregroundStyle(wifi.power ? Color.black : Color.white)
             .background(wifi.power ? Theme.underline : Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
-            Text(wifi.current ?? "Wi-Fi").font(Theme.font(12)).lineLimit(1)
+            Text(wifi.current ?? "Wi-Fi").font(Theme.font(12)).lineLimit(1).frame(height: 16)
         }
     }
 
     private var tilesPage: some View {
         VStack(spacing: 0) {
             ScrollView {
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(96), spacing: 12), count: 3), spacing: 24) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(96), spacing: 12), count: 3), spacing: 23) {
                 wifiTile
                 ForEach(tiles, id: \.name) { tile in
-                    VStack(spacing: 6) {
+                    VStack(spacing: 9) {
                         Button { open(tile.pane) } label: {
                             Glyph(code: tile.code, fallback: tile.symbol)
                                 .foregroundStyle(tile.on ? Color.black : Color.white)
@@ -632,30 +644,38 @@ struct QuickSettings: View {
                                 .hoverFill(tile.on ? Theme.underline : Color.white.opacity(0.07))
                         }
                         .accessibilityLabel(tile.name + (tile.on ? ", on" : ""))
-                        Text(tile.name).font(Theme.font(12)).lineLimit(1)
+                        Text(tile.name).font(Theme.font(12)).lineLimit(1).frame(height: 16)
                     }
                 }
             }
-            .padding(.bottom, 24)
+            .padding(.bottom, 23)
             .scrollTargetLayout()
+            .onGeometryChange(for: Bool.self) { $0.frame(in: .named("tiles")).minY < -96 } action: { secondPage = $0 }
             }
+            .coordinateSpace(name: "tiles")
             .scrollIndicators(.hidden)
             .scrollTargetBehavior(.viewAligned)
-            .frame(height: 186)
+            .frame(height: 190)
             .padding(.top, 23)
-            Color.white.opacity(0.07).frame(height: 1)
-            Spacer(minLength: 0)
+            .overlay(alignment: .topTrailing) { pageDots }
+            Color.white.opacity(0.09).frame(height: 1)
+            Color.clear.frame(height: 11)
             if let display = Brightness.builtin {
                 slider(0xE706, "sun.max", "Brightness", Binding(get: { brightness }, set: { brightness = $0; Brightness.set(display, $0) }))
             }
             HStack(spacing: 0) {
-                slider(tray.volume == 0 ? 0xE74F : 0xE995, "speaker.wave.2", "Volume", Binding(get: { tray.volume }, set: tray.setVolume), trailing: 6)
+                slider(tray.volume == 0 ? 0xE74F : 0xE995, "speaker.wave.2", "Volume", Binding(get: { tray.volume }, set: tray.setVolume), trailing: 11)
                 Button { showingSound = true } label: {
-                    Glyph(code: 0xE76C, fallback: "chevron.right", size: 12).frame(width: 32, height: 32).hoverFill()
+                    HStack(spacing: 3) {
+                        Glyph(code: 0xE9E9, fallback: "slider.horizontal.3", size: 14)
+                        Glyph(code: 0xE76C, fallback: "chevron.right", size: 9)
+                    }
+                    .frame(width: 36, height: 32).hoverFill()
                 }
                 .accessibilityLabel("Select a sound output")
                 .padding(.trailing, 12)
             }
+            Spacer(minLength: 0)
             HStack {
                 if let battery = tray.battery {
                     Glyph(code: batteryGlyph(percent: battery.percent, pluggedIn: battery.charging), fallback: "battery.50percent", size: 18)
@@ -667,18 +687,18 @@ struct QuickSettings: View {
                 }
                 .accessibilityLabel("Settings")
             }
-            .padding(.horizontal, 20).frame(height: 48)
-            .background(Color.black.opacity(0.2))
-            .padding(.top, 8)
+            .padding(.leading, 20).padding(.trailing, 15).frame(height: 48)
+            .background(Color.black.opacity(0.13))
+            .overlay(alignment: .top) { Color.black.opacity(0.1).frame(height: 1) }
         }
     }
 
-    private func slider(_ code: Int, _ symbol: String, _ label: String, _ value: Binding<Float>, trailing: CGFloat = 52) -> some View {
-        HStack(spacing: 14) {
+    private func slider(_ code: Int, _ symbol: String, _ label: String, _ value: Binding<Float>, trailing: CGFloat = 59) -> some View {
+        HStack(spacing: 15) {
             Glyph(code: code, fallback: symbol).frame(width: 20)
             WindowsSlider(value: value).accessibilityRepresentation { Slider(value: value, in: 0...1) { Text(label) } }
         }
-        .padding(.leading, 20).padding(.trailing, trailing).frame(height: 52)
+        .padding(.leading, 22).padding(.trailing, trailing).frame(height: 52)
     }
 }
 
@@ -765,6 +785,7 @@ struct SoundPage: View {
             .background(Color.black.opacity(0.2))
         }
         .font(Theme.font(12))
+        .background(Theme.flyout)
     }
 }
 
@@ -818,8 +839,6 @@ private struct UnreadCircle: View {
                 .frame(width: 16, height: 16)
                 .background(Color(red: 0.3, green: 0.76, blue: 1), in: Circle())
                 .accessibilityLabel("\(count) notifications")
-        } else {
-            Glyph(code: 0xEA8F, fallback: "bell").frame(width: 16, height: 16).accessibilityLabel("No notifications")
         }
     }
 }
