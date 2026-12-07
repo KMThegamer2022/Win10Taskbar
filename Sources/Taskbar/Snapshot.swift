@@ -1,3 +1,4 @@
+import CoreImage
 import AppKit
 import SwiftUI
 
@@ -8,6 +9,11 @@ func snapshot(into folder: URL) {
         CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil)
     }
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    // Mica as it would sit on the 3440x1440 screen the reference recording was made on.
+    if let url = Bundle.main.url(forResource: "win11-wallpaper", withExtension: "jpg"), let wallpaper = CIImage(contentsOf: url),
+       let mica = micaImage(wallpaper, screen: CGSize(width: 3440, height: 1440)) {
+        try? NSBitmapImageRep(cgImage: mica).representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("mica.png"))
+    }
     for theme in ["win11", "win10"] {
         UserDefaults.standard.set(theme, forKey: "theme")
         let bar = Bar()
@@ -31,6 +37,7 @@ func snapshot(into folder: URL) {
             window.orderOut(nil)
         }
         let win11 = theme == "win11"
+        if win11 { Weather.shared.now = .init(temperature_2m: 9, weather_code: 3, is_day: 0) }
         draw("bar", 1920, barHeight, TaskbarView(bar: bar, model: bar.model, popup: bar.popup))
         if win11 {
             for layout in ["Category", "Grid", "List"] {
@@ -43,10 +50,17 @@ func snapshot(into folder: URL) {
         } else {
             draw("start", 648, 520, StartMenuView(bar: bar, start: bar.start))
         }
+        if let item = bar.model.items.first(where: { !$0.windows.isEmpty }) {
+            draw("preview", CGFloat(min(item.windows.count, 3)) * previewCardWidth + 8, previewHeight, PreviewStrip(bar: bar, model: bar.model, itemID: item.id))
+        }
         draw("quick", 360, 387, QuickSettings(tray: bar.tray, open: { _ in }))
+        if win11 {
+            NowPlaying.shared.track = .init(title: "Lords of the Boards", artist: "Guano Apes", bundleID: "com.apple.Music", playing: false)
+            draw("media", 360, 178, MediaCard())
+        }
         draw("sound", 360, 387, SoundPage(tray: bar.tray, back: {}, open: { _ in }))
         draw("calendar", 280, 330, CalendarFlyout(tray: bar.tray))
-        draw("notifications", 360, win11 ? 968 : 1040, NotificationPanel(store: bar.tray.store, doNotDisturb: false) {})
+        draw("notifications", win11 ? 334 : 360, win11 ? 968 : 1040, NotificationPanel(store: bar.tray.store, doNotDisturb: false) {})
         draw("menu", 200, win11 ? 109 : 97, MenuView(entries: [MenuEntry("Google Chrome") {}, MenuEntry("Pin to taskbar") {}, .separator, MenuEntry("Close window") {}],
                                                    light: false, state: MenuState()).modifier(Flyout()))
         draw("tooltip", 140, win11 ? 30 : 24, TooltipView(text: "File Explorer"))

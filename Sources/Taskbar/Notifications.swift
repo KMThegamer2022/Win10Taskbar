@@ -261,15 +261,17 @@ struct NotificationPanel: View {
                 Text(Date(), format: .dateTime.weekday(.wide).month(.wide).day()).font(Theme.font(14))
                 Spacer()
                 Button { calendarOpen.toggle() } label: {
-                    Glyph(code: calendarOpen ? 0xE70D : 0xE70E, fallback: "chevron.down", size: 11).frame(width: 28, height: 28)
+                    Glyph(code: calendarOpen ? 0xE70D : 0xE70E, fallback: "chevron.down", size: 11).frame(width: 24, height: 24)
                         .hoverFill(Color.white.opacity(0.06))
                 }
                 .accessibilityLabel(calendarOpen ? "Hide calendar" : "Show calendar")
             }
-            .padding(.horizontal, 14).padding(.vertical, 10)
+            .padding(.horizontal, 16).frame(height: 50)
             if calendarOpen {
                 Divider()
-                MonthView().padding(14)
+                MonthView().padding(.horizontal, 2).padding(.bottom, 2)
+                Divider()
+                FocusBar()
             }
         }
     }
@@ -288,6 +290,60 @@ struct NotificationPanel: View {
         }
         .padding(28)
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// The countdown behind the calendar's Focus button; it carries on while the panel is closed.
+/// shortcut: it only counts and chimes. macOS offers no public way to switch Do Not Disturb on.
+final class FocusSession: ObservableObject {
+    static let shared = FocusSession()
+    @Published var minutes = 30
+    @Published private(set) var ends: Date?
+    private var timer: Timer?
+
+    /// Windows steps in fives, from five minutes to four hours.
+    func step(_ by: Int) { minutes = min(240, max(5, minutes + by * 5)) }
+
+    func toggle() {
+        timer?.invalidate()
+        if ends != nil { ends = nil; return }
+        ends = Date().addingTimeInterval(Double(minutes) * 60)
+        timer = Timer.scheduledTimer(withTimeInterval: Double(minutes) * 60, repeats: false) { [weak self] _ in
+            self?.ends = nil
+            NSSound(named: "Glass")?.play()
+        }
+    }
+}
+
+private struct FocusBar: View {
+    @ObservedObject private var focus = FocusSession.shared
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if let ends = focus.ends {
+                Text(ends, style: .timer).font(Theme.font(14)).monospacedDigit()
+            } else {
+                button("Shorter", 0xE949, "minus") { focus.step(-1) }
+                (Text("\(focus.minutes)").bold() + Text(" mins")).font(Theme.font(14)).frame(width: 81)
+                button("Longer", 0xE948, "plus") { focus.step(1) }
+            }
+            Spacer()
+            Button(action: focus.toggle) {
+                HStack(spacing: 6) {
+                    Glyph(code: focus.ends == nil ? 0xF5B0 : 0xE71A, fallback: "play.fill", size: 10)
+                    Text(focus.ends == nil ? "Focus" : "Stop")
+                }
+                .frame(width: 72, height: 24).hoverFill(Color.white.opacity(0.06))
+            }
+        }
+        .padding(.horizontal, 16).frame(height: 49)
+    }
+
+    private func button(_ label: String, _ code: Int, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Glyph(code: code, fallback: symbol, size: 10).frame(width: 24, height: 24).hoverFill(Color.white.opacity(0.06))
+        }
+        .accessibilityLabel(label)
     }
 }
 
@@ -310,7 +366,7 @@ struct ToastView: View {
         .buttonStyle(.plain)
         .font(Theme.font(12))
         .padding(16)
-        .frame(width: 364, height: 180)
+        .frame(width: 364, height: 178)
         .background(Theme.panel)
         .modifier(Flyout())
     }
@@ -333,7 +389,7 @@ final class Toasts {
         }, close: { [weak self] in self?.close() })
         let panel = makePanel(view, frame: rest)
         panel.level = .popUpMenu
-        slideSurface(panel, rest: rest, screen: screen, from: .right, entering: true)
+        slideSurface(panel, rest: rest, screen: screen, from: .right, entering: true, measured: isWindows11)
         panel.orderFrontRegardless()
         (self.rest, self.screen) = (rest, screen)
         self.panel = panel

@@ -431,9 +431,25 @@ private let explorerIcon = Bundle.main.url(forResource: "file-explorer", withExt
 
 private let appIcons = NSCache<NSString, NSImage>()
 
+/// Apple's apps that have a Windows counterpart wear its icon in Windows 11. Names and files are untouched.
+let windowsIconNames = ["System Settings.app": "settings", "TextEdit.app": "notepad", "App Store.app": "store", "Mail.app": "outlook",
+                        "Calculator.app": "calculator", "Safari.app": "edge", "Terminal.app": "terminal"]
+private let windowsIcons: [String: NSImage] = windowsIconNames.compactMapValues { name in
+    guard let url = Bundle.main.url(forResource: "win11-app-\(name)", withExtension: name == "store" ? "png" : "svg"),
+          let art = NSImage(contentsOf: url) else { return nil }
+    let longest = max(art.size.width, art.size.height, 1)
+    return NSImage(size: NSSize(width: 256, height: 256), flipped: false) { rect in
+        // The same margin a Mac icon keeps, a little less, as these are drawn into the same boxes.
+        let side = rect.width * 0.8 / longest, size = NSSize(width: art.size.width * side, height: art.size.height * side)
+        art.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height))
+        return true
+    }
+}
+
 /// The app's own icon, except Finder, which wears Windows 10's File Explorer folder.
 func appIcon(_ url: URL) -> NSImage {
     if url.lastPathComponent == "Finder.app", let icon = isWindows11 ? explorer11Icon : explorerIcon { return icon }
+    if isWindows11, let icon = windowsIcons[url.lastPathComponent] { return icon }
     // Only apps are kept: a file's icon can be changed under us, and lists ask again for every row they draw.
     guard url.pathExtension == "app" else { return NSWorkspace.shared.icon(forFile: url.path) }
     if let kept = appIcons.object(forKey: url.path as NSString) { return kept }

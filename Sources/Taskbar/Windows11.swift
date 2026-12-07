@@ -262,7 +262,10 @@ private struct SettingsView: View {
         .font(Theme.font(13))
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
-        .background(Color(white: 0.125))
+        .background {
+            if isWindows11 { Mica(corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]) }
+            else { Color(white: 0.125) }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.14)))
     }
@@ -298,14 +301,14 @@ struct Windows11Bar: View {
         // shortcut: with very many apps the centred group can run under the tray; add overflow if it happens.
         ZStack {
             HStack(spacing: 4) {
-                square("Start", lit: popup.id == "start", action: bar.toggleStart) { Windows11Logo() }
+                square("Start", lit: popup.id == "start", action: bar.toggleStart) { Windows11Logo(size: 23) }
                 Button(action: bar.toggleStart) {
                     HStack(spacing: 8) {
                         Glyph(code: 0xE721, fallback: "magnifyingglass", size: 16).frame(width: 16)
-                        Text("Search").font(Theme.font(14)).offset(y: -1)   // Segoe sits low on macOS
+                        Text("Search").font(Theme.font(14)).offset(x: 1, y: -1)   // Segoe sits low on macOS
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 13)
+                    .padding(.horizontal, 12)
                     .foregroundStyle(Color(white: 0.8))
                     .frame(width: 220, height: 32)
                     .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
@@ -319,6 +322,7 @@ struct Windows11Bar: View {
             }
             .fixedSize()
             HStack(spacing: 0) {
+                WeatherButton()
                 Spacer()
                 TrayView(bar: bar, tray: bar.tray)
             }
@@ -416,7 +420,7 @@ struct Windows11Start: View {
     @State private var recent: [(url: URL, date: Date)] = []
     @FocusState private var searching: Bool
 
-    private var found: [InstalledApp] { matches(start.apps, start.query) { $0.name } }
+    private var found: [InstalledApp] { bestFirst(start.apps, start.query) { $0.name } }
     private var pins: [String] { start.tiles.isEmpty ? Array(defaultStartPins.prefix(16)) : start.tiles }
     private static let columns = Array(repeating: GridItem(.fixed(96), spacing: 0), count: 8)
 
@@ -437,12 +441,9 @@ struct Windows11Start: View {
             .padding(.horizontal, 32).padding(.top, 16).padding(.bottom, 16)
             Color.white.opacity(0.06).frame(height: 1)
 
+            if !start.query.isEmpty { results } else {
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if !start.query.isEmpty {
-                        heading("Results", button: nil) {}.padding(.top, 28)
-                        ForEach(found) { row($0) }
-                    } else {
                         heading("Pinned", button: nil) {}.padding(.top, 28)
                         LazyVGrid(columns: Self.columns, spacing: 0) {
                             ForEach(pins, id: \.self) { tile(InstalledApp(url: URL(fileURLWithPath: $0))) }
@@ -456,9 +457,9 @@ struct Windows11Start: View {
                             }, light: false)
                         }.padding(.top, 37)
                         allApps
-                    }
                 }
                 .padding(.bottom, 16)
+            }
             }
 
             footer
@@ -473,6 +474,64 @@ struct Windows11Start: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.panel)
+    }
+
+    /// Windows search: the best match and other apps on the left, what Enter will open on the right.
+    private var results: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let best = found.first {
+                        Text("Best match").font(Theme.font(14)).bold().padding(.vertical, 8)
+                        result(best, size: 32, height: 60, base: Color.white.opacity(0.08))
+                        if found.count > 1 { Text("Apps").font(Theme.font(14)).bold().padding(.vertical, 8) }
+                        ForEach(found.dropFirst()) { result($0, size: 20, height: 36) }
+                    } else {
+                        Text("No results for \u{201C}\(start.query)\u{201D}").padding(.vertical, 8)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(width: 330)
+            if let best = found.first {
+                VStack(spacing: 8) {
+                    Image(nsImage: best.icon).resizable().frame(width: 64, height: 64).padding(.top, 32)
+                    Text(best.name).font(Theme.font(18)).lineLimit(2).multilineTextAlignment(.center)
+                    Text("App").foregroundStyle(.secondary)
+                    Color.white.opacity(0.08).frame(height: 1).padding(.vertical, 12)
+                    Button { open(best.url) } label: {
+                        HStack(spacing: 12) {
+                            Glyph(code: 0xE8A7, fallback: "arrow.up.forward.square", size: 14)
+                            Text("Open")
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12).frame(height: 32).hoverFill()
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                .padding(.vertical, 8)
+            }
+        }
+        .padding(.horizontal, 24).padding(.top, 8)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func result(_ app: InstalledApp, size: CGFloat, height: CGFloat, base: Color = .clear) -> some View {
+        Button { open(app.url) } label: {
+            HStack(spacing: 12) {
+                Image(nsImage: app.icon).resizable().frame(width: size, height: size)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(app.name).lineLimit(1)
+                    if height > 40 { Text("App").foregroundStyle(.secondary).font(Theme.font(11)) }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12).frame(height: height).hoverFill(base)
+        }
+        .winMenu { start.pinEntries(app.id, bar: bar) }
     }
 
     @ViewBuilder private var allApps: some View {

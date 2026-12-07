@@ -20,8 +20,8 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 <key>NSDesktopFolderUsageDescription</key><string>Used to give Desktop items Windows icons while the taskbar runs.</string>
 <key>NSDocumentsFolderUsageDescription</key><string>Used to give items Windows icons while the taskbar runs.</string>
 <key>NSDownloadsFolderUsageDescription</key><string>Used to give items Windows icons while the taskbar runs.</string>
-<key>NSLocationUsageDescription</key><string>macOS only shows Wi-Fi network names to apps with location access. Your location is not used.</string>
-<key>NSLocationWhenInUseUsageDescription</key><string>macOS only shows Wi-Fi network names to apps with location access. Your location is not used.</string>
+<key>NSLocationUsageDescription</key><string>For Wi-Fi network names, and the Windows 11 weather widget, which sends your location rounded to about 11 km to open-meteo.com.</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>For Wi-Fi network names, and the Windows 11 weather widget, which sends your location rounded to about 11 km to open-meteo.com.</string>
 <key>NSAppleEventsUsageDescription</key><string>Used to arrange desktop icons and to show the Restart and Shut Down dialogs.</string>
 </dict></plist>
 EOF

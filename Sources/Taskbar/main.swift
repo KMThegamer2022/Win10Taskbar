@@ -1,3 +1,4 @@
+import CoreImage
 import SQLite3
 import AppKit
 import CoreText
@@ -72,6 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bar = Bar()
         PeopleTBOverlay.shared.start()
         hud = HUD(tray: bar!.tray)
+        if isWindows11 { Weather.shared.start() }
+        _ = NowPlaying.shared   // listening from the start, so quick settings knows what is playing
         if isWindows11 { LocationAccess.shared.request() }   // for Wi-Fi names; asks only once
         titleBars = TitleBars()   // Windows title bars, on a couple of apps for now
         desktop.start()
@@ -339,6 +342,27 @@ func selfTest() {
     check((0..<8).allSatisfy { RegionView.region(at: NSPoint(x: $0 * 48 + 20, y: 20), in: barWindow) === buttons[$0] }
           && RegionView.region(at: NSPoint(x: 395, y: 20), in: barWindow) === whole, "right-click finds the thing under the pointer")
 
+    check(keyboardCodes(language: "en", layoutID: "com.apple.keylayout.British", region: "US") == ("ENG", "UK")
+          && keyboardCodes(language: "en", layoutID: "com.apple.keylayout.ABC", region: "GB") == ("ENG", "US")
+          && keyboardCodes(language: "fr", layoutID: "com.apple.keylayout.French", region: "FR") == ("FRA", "FR"), "keyboard indicator codes")
+    check(bestFirst(["Boot Camp", "Image Capture", "Calendar"], "ca") { $0 } == ["Calendar", "Boot Camp", "Image Capture"], "best match comes first")
+    // A bright blue wallpaper must come out as Mica's deep navy, at an eighth of the screen's size.
+    let mica = micaImage(CIImage(color: CIColor(red: 0, green: 100.0 / 255, blue: 200.0 / 255)).cropped(to: CGRect(x: 0, y: 0, width: 256, height: 144)),
+                         screen: CGSize(width: 1920, height: 1080))
+    let micaDot = mica.map { NSBitmapImageRep(cgImage: $0) }
+    var rgb = [Int](repeating: 0, count: 4)
+    micaDot?.getPixel(&rgb, atX: 120, y: 67)
+    check(mica?.width == 240 && mica?.height == 135 && rgb[0] < 3 && abs(rgb[1] - 26) < 4 && abs(rgb[2] - 58) < 4, "mica darkens the wallpaper to navy")
+    let focus = FocusSession()
+    focus.step(-10)
+    let shortest = focus.minutes
+    focus.step(100)
+    check(shortest == 5 && focus.minutes == 240, "focus length stays between five minutes and four hours")
+    check(NowPlaying.track(["Player State": "Playing", "Name": "Song", "Artist": "Band"], from: "x") == .init(title: "Song", artist: "Band", bundleID: "x", playing: true)
+          && NowPlaying.track(["Player State": "Stopped", "Name": "Song"], from: "x") == nil, "now playing reads a player's announcement")
+    check(weatherURL(latitude: 51.5074, longitude: -0.1278).query?.hasPrefix("latitude=51.5&longitude=-0.1&") == true, "weather sends only a rough location")
+    check(Weather.decode(Data(#"{"current":{"temperature_2m":9.4,"weather_code":3,"is_day":0}}"#.utf8)) == .init(temperature_2m: 9.4, weather_code: 3, is_day: 0)
+          && weatherLook(3, day: false).text == "Mostly cloudy" && Weather.decode(Data("oops".utf8)) == nil, "weather reply is read")
     UserDefaults.standard.set("win11", forKey: "theme")
     check(isWindows11 && barHeight == 48, "windows 11 theme")
     UserDefaults.standard.removeObject(forKey: "theme")
@@ -369,6 +393,8 @@ func selfTest() {
           && !spills(NSRect(x: 488, y: 60, width: 300, height: 400), screen: laptop, others: [laptop, left]), "side slide next to another monitor")
     let glidePath = ramp(from: 0.25, to: 0.5, steps: 12)
     check(glidePath.count == 12 && glidePath.last == 0.5 && glidePath == glidePath.sorted() && glidePath[0] > 0.25, "smooth brightness steps")
+    // Distances left, out of 380pt, at 50, 100, 150 and 200ms into the recording's slide.
+    check(zip([0.1, 0.15, 0.2, 0.25], [105.0, 59, 20, 2]).allSatisfy { abs(380 * (1 - windowsEase($0 / 0.3)) - $1) < 15 }, "toast arrives as Windows does")
     check(sineEase(0, entering: true) == 0 && abs(sineEase(1, entering: true) - 1) < 0.001 && abs(sineEase(0.5, entering: true) + sineEase(0.5, entering: false) - 1) < 0.001, "slide easing")
     let up = slideWindow(NSRect(x: 0, y: barHeight + 12, width: 100, height: 300), from: .up, screen: NSRect(x: 0, y: 0, width: 800, height: 600))
     check(up.minY == barHeight && up.height == 312, "slide up is clipped at the taskbar")

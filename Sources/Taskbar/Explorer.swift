@@ -277,8 +277,8 @@ private struct ExplorerView: View {
     var body: some View {
         VStack(spacing: 0) {
             if isWindows11 {
-                tabStrip
-                navigation11
+                tabStrip.background(Mica(corners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]))
+                navigation11.background(Mica())
                 commandBar
             } else {
                 titleBar
@@ -289,14 +289,13 @@ private struct ExplorerView: View {
             HStack(spacing: 0) {
                 sidebar
                 line.frame(width: 1)
-                details.background(isWindows11 ? Color.black.opacity(0.3) : .clear)
+                details
             }
             line.frame(height: 1)
             status
         }
-        .background(isWindows11 ? Color(white: 0.11).opacity(0.5) : .white)
+        .background(isWindows11 ? Color(white: 23.0 / 255) : .white)
         .clipShape(RoundedRectangle(cornerRadius: isWindows11 ? 8 : 0))
-        .background { if isWindows11 { Blur(radius: 8) } }
         .overlay(RoundedRectangle(cornerRadius: isWindows11 ? 8 : 0).strokeBorder(Color(white: isWindows11 ? 0.28 : 0.6)))
         .buttonStyle(.plain)
         .font(Theme.font(12))
@@ -347,7 +346,7 @@ private struct ExplorerView: View {
             .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
         }
         .padding(.horizontal, 10).frame(height: 48)
-        .background(Color.white.opacity(0.05))
+        .background(Color.white.opacity(0.09))
     }
 
     private var commandBar: some View {
@@ -365,7 +364,6 @@ private struct ExplorerView: View {
             Spacer()
         }
         .padding(.horizontal, 10).frame(height: 48)
-        .background(Color.white.opacity(0.05))
     }
 
     private func command(_ code: Int, _ title: String, _ fallback: String, run: @escaping () -> Void) -> some View {

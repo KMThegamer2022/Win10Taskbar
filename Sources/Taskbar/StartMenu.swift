@@ -5,6 +5,16 @@ func matches<T>(_ items: [T], _ query: String, name: (T) -> String) -> [T] {
     query.isEmpty ? items : items.filter { name($0).localizedCaseInsensitiveContains(query) }
 }
 
+/// Windows' best match: a name starting with the query beats a word starting with it, which beats the middle of one.
+func bestFirst<T>(_ items: [T], _ query: String, name: (T) -> String) -> [T] {
+    func rank(_ item: T) -> Int {
+        let text = name(item).lowercased(), wanted = query.lowercased()
+        return text.hasPrefix(wanted) ? 0 : text.contains(" " + wanted) ? 1 : 2
+    }
+    let found = matches(items, query, name: name)
+    return (0...2).flatMap { place in found.filter { rank($0) == place } }
+}
+
 struct InstalledApp: Identifiable {
     var id: String { url.path }
     let url: URL

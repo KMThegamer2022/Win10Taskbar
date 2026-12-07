@@ -1,3 +1,4 @@
+import Carbon
 import AppKit
 import AudioToolbox
 import CoreLocation
@@ -225,6 +226,45 @@ final class TrayModel: ObservableObject {
     }
 }
 
+/// The two short codes Windows shows for a keyboard, e.g. ENG over UK.
+func keyboardCodes(language: String, layoutID: String, region: String) -> (String, String) {
+    let codes = ["en": "ENG", "fr": "FRA", "de": "DEU", "es": "ESP", "it": "ITA", "pt": "POR", "nl": "NLD", "pl": "POL",
+                 "ru": "РУС", "uk": "УКР", "sv": "SVE", "da": "DAN", "nb": "NOR", "fi": "FIN", "ja": "日本", "zh": "中文", "ko": "한"]
+    let base = String(language.prefix { $0 != "-" })
+    let layout = layoutID.split(separator: ".").last.map(String.init) ?? ""
+    let place: String
+    if base == "en", layout.hasPrefix("British") { place = "UK" }
+    else if base == "en", ["US", "ABC", "USExtended", "USInternational-PC"].contains(layout) { place = "US" }
+    else { place = region == "GB" ? "UK" : region }
+    return (codes[base] ?? base.uppercased(), place)
+}
+
+private func currentKeyboardCodes() -> (String, String) {
+    let source = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+    func property(_ key: CFString) -> AnyObject? {
+        TISGetInputSourceProperty(source, key).map { Unmanaged<AnyObject>.fromOpaque($0).takeUnretainedValue() }
+    }
+    return keyboardCodes(language: (property(kTISPropertyInputSourceLanguages) as? [String])?.first ?? "en",
+                         layoutID: property(kTISPropertyInputSourceID) as? String ?? "",
+                         region: Locale.current.region?.identifier ?? "")
+}
+
+private struct LanguageIndicator: View {
+    @State private var codes = currentKeyboardCodes()
+    private let changed = DistributedNotificationCenter.default()
+        .publisher(for: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String))
+        .receive(on: RunLoop.main)
+
+    var body: some View {
+        Button { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!) } label: {
+            VStack(spacing: -1) { Text(codes.0); Text(codes.1) }
+                .frame(minWidth: 50).frame(height: barHeight).trayFill()
+        }
+        .onReceive(changed) { _ in codes = currentKeyboardCodes() }
+        .accessibilityLabel("Keyboard: \(codes.0) \(codes.1)")
+    }
+}
+
 struct TrayView: View {
     let bar: Bar
     @ObservedObject var tray: TrayModel
@@ -253,7 +293,7 @@ struct TrayView: View {
                 })
                 .accessibilityLabel("Show hidden icons")
             }
-            if isWindows11 { keptIcons }
+            if isWindows11 { keptIcons; LanguageIndicator() }
             // Windows 10 puts the battery before Wi-Fi and sound; Windows 11 after them, lit as one group.
             if isWindows11 {
                 HStack(spacing: 0) { wifiButton; volumeButton; batteryButton }.trayFill()
@@ -266,9 +306,9 @@ struct TrayView: View {
                 else { flyout("calendar", CGSize(width: 280, height: 330)) { CalendarFlyout(tray: tray) } }
             } label: {
                 HStack(spacing: 8) {
-                    VStack(alignment: isWindows11 ? .trailing : .center, spacing: 1) {
+                    VStack(alignment: isWindows11 ? .trailing : .center, spacing: isWindows11 ? 0 : 1) {
                         Text(tray.now, format: .dateTime.hour().minute())
-                        Text(tray.now, format: .dateTime.month(.defaultDigits).day().year())
+                        Text(tray.now, format: .dateTime.month(.defaultDigits).day().year()).tracking(isWindows11 ? 0.3 : 0)
                     }
                     // Windows 11 keeps the unread count inside the clock's button.
                     // As in Windows, the Do Not Disturb bell takes the unread count's place.
@@ -280,7 +320,7 @@ struct TrayView: View {
                     }
                 }
                 .animation(.easeOut(duration: 0.25), value: tray.doNotDisturb)
-                .padding(.horizontal, isWindows11 ? 8 : 6).frame(height: barHeight).trayFill()
+                .padding(.leading, isWindows11 ? 12 : 6).padding(.trailing, isWindows11 ? 8 : 6).frame(height: barHeight).trayFill()
             }
             // Windows 11 has no separate action center button.
             if !isWindows11 { icon(0xE7E7, "message", "Notifications", action: showNotifications) }
@@ -354,8 +394,17 @@ struct TrayView: View {
 
     private func showQuickSettings() {
         tray.volume = readVolume() ?? 0
-        flyout("quick", CGSize(width: 360, height: Brightness.builtin == nil ? 335 : 387), key: true) {
-            QuickSettings(tray: tray, open: openSettings)
+        let height: CGFloat = Brightness.builtin == nil ? 335 : 387
+        guard NowPlaying.shared.current != nil else {
+            return flyout("quick", CGSize(width: 360, height: height), key: true) { QuickSettings(tray: tray, open: openSettings) }
+        }
+        // Two cards with a gap, so the window itself is bare.
+        if bar.popup.id == "quick" { return bar.popup.close() }
+        bar.popup.show("quick", size: CGSize(width: 360, height: height + 190), x: .greatestFiniteMagnitude, key: true, bare: true) {
+            VStack(spacing: 12) {
+                MediaCard().modifier(Flyout())
+                QuickSettings(tray: tray, open: openSettings).frame(height: height).modifier(Flyout())
+            }
         }
     }
 
@@ -364,7 +413,7 @@ struct TrayView: View {
         let room = screen.height - barHeight
         tray.store.reload()
         if bar.popup.id == "notifications" { return bar.popup.close() }
-        let size = CGSize(width: 360, height: isWindows11 ? room - 64 : room)
+        let size = CGSize(width: isWindows11 ? 334 : 360, height: isWindows11 ? room - 64 : room)
         bar.popup.show("notifications", size: size, x: .greatestFiniteMagnitude, from: .right, bare: isWindows11) {
             NotificationPanel(store: tray.store, doNotDisturb: tray.doNotDisturb) { bar.popup.close() }
         }

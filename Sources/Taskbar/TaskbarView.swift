@@ -83,6 +83,9 @@ enum Entrance { case none, up, right }
 /// Windows' motion is close to linear: a plain sine ease, out on the way in and its mirror on the way out.
 func sineEase(_ t: Double, entering: Bool) -> Double { entering ? sin(t * .pi / 2) : 1 - cos(t * .pi / 2) }
 
+/// How Start and a new notification arrive in a 60fps recording of Windows 11: 0.3s, cubic ease out.
+func windowsEase(_ t: Double) -> Double { 1 - pow(1 - t, 3) }
+
 /// Moves a window, or a view inside one, once per screen refresh. AppKit's own frame animation redraws
 /// the contents and runs on a plain timer, which stutters; moving in step with the display does not.
 private final class Glide: NSObject {
@@ -95,9 +98,10 @@ private final class Glide: NSObject {
     private let done: (() -> Void)?
     private var link: CADisplayLink?
     private var start: CFTimeInterval?
-    private var duration: Double { entering ? 0.25 : 0.167 }
+    private let measured: Bool
+    private var duration: Double { measured ? 0.3 : entering ? 0.25 : 0.167 }
 
-    static func run(_ item: AnyObject, in window: NSWindow, from: NSPoint, to: NSPoint, entering: Bool,
+    static func run(_ item: AnyObject, in window: NSWindow, from: NSPoint, to: NSPoint, entering: Bool, measured: Bool = false,
                     move: @escaping (NSPoint) -> Void, done: (() -> Void)?) {
         let key = ObjectIdentifier(item)
         running[key]?.link?.invalidate()   // a new move takes over from wherever the last one got to
@@ -108,7 +112,7 @@ private final class Glide: NSObject {
             return
         }
         window.displayIfNeeded()   // draw first, so the opening frames aren't spent on it
-        let glide = Glide(key: key, from: from, to: to, entering: entering, move: move, done: done)
+        let glide = Glide(key: key, from: from, to: to, entering: entering, measured: measured, move: move, done: done)
         running[key] = glide
         // The screen's link, not the window's: a window waiting wholly off screen never gets a tick.
         glide.link = (window.screen ?? NSScreen.main)?.displayLink(target: glide, selector: #selector(step))
@@ -117,15 +121,15 @@ private final class Glide: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + glide.duration + 0.15) { glide.finish() }
     }
 
-    private init(key: ObjectIdentifier, from: NSPoint, to: NSPoint, entering: Bool, move: @escaping (NSPoint) -> Void, done: (() -> Void)?) {
-        (self.key, self.from, self.to, self.entering, self.move, self.done) = (key, from, to, entering, move, done)
+    private init(key: ObjectIdentifier, from: NSPoint, to: NSPoint, entering: Bool, measured: Bool, move: @escaping (NSPoint) -> Void, done: (() -> Void)?) {
+        (self.key, self.from, self.to, self.entering, self.measured, self.move, self.done) = (key, from, to, entering, measured, move, done)
     }
 
     @objc private func step(_ link: CADisplayLink) {
         let began = start ?? link.timestamp
         start = began
         let t = min(1, (link.targetTimestamp - began) / duration)
-        let progress = sineEase(t, entering: entering)
+        let progress = measured ? windowsEase(t) : sineEase(t, entering: entering)
         move(NSPoint(x: from.x + (to.x - from.x) * progress, y: from.y + (to.y - from.y) * progress))
         if t >= 1 { finish() }
     }
@@ -146,10 +150,10 @@ private func holdPolling(for seconds: Double) { slidingUntil = max(slidingUntil,
 private func holdPolling(entering: Bool) { holdPolling(for: entering ? 0.3 : 0.22) }
 
 /// Slides a whole window. Skipped with Reduce Motion.
-func slide(_ window: NSWindow, to frame: NSRect, entering: Bool, done: (() -> Void)? = nil) {
+func slide(_ window: NSWindow, to frame: NSRect, entering: Bool, measured: Bool = false, done: (() -> Void)? = nil) {
     holdPolling(entering: entering)
     if window.frame.size != frame.size { window.setFrame(NSRect(origin: window.frame.origin, size: frame.size), display: true) }
-    Glide.run(window, in: window, from: window.frame.origin, to: frame.origin, entering: entering,
+    Glide.run(window, in: window, from: window.frame.origin, to: frame.origin, entering: entering, measured: measured,
               move: { window.setFrameOrigin($0) }, done: done)
 }
 
@@ -177,11 +181,11 @@ func slideWindow(_ rest: NSRect, from entrance: Entrance, screen: NSRect) -> NSR
 
 /// Brings a surface in or takes it out. The window stays put and its contents slide inside it, so
 /// nothing shows through the taskbar or on the monitor next door.
-func slideSurface(_ window: NSWindow, rest: NSRect, screen: NSRect, from entrance: Entrance, entering: Bool, done: (() -> Void)? = nil) {
+func slideSurface(_ window: NSWindow, rest: NSRect, screen: NSRect, from entrance: Entrance, entering: Bool, measured: Bool = false, done: (() -> Void)? = nil) {
     if entrance == .right, !spills(rest, screen: screen, others: NSScreen.screens.map(\.frame)) {
         let away = hiddenFrame(rest, from: .right, screen: screen)
         if entering { window.setFrame(away, display: true) }
-        slide(window, to: entering ? rest : away, entering: entering, done: done)
+        slide(window, to: entering ? rest : away, entering: entering, measured: measured, done: done)
         return
     }
     let frame = slideWindow(rest, from: entrance, screen: screen)
@@ -203,7 +207,7 @@ func slideSurface(_ window: NSWindow, rest: NSRect, screen: NSRect, from entranc
     // The shadow is taken from what is showing, so it would be left behind while the contents move.
     if window.hasShadow { clip.shadow_ = true }
     window.hasShadow = false
-    Glide.run(host, in: window, from: host.frame.origin, to: entering ? home : out, entering: entering,
+    Glide.run(host, in: window, from: host.frame.origin, to: entering ? home : out, entering: entering, measured: measured,
               move: { host.setFrameOrigin($0) }, done: {
         if entering { window.hasShadow = clip.shadow_; window.invalidateShadow() }
         done?()
@@ -307,7 +311,7 @@ final class Popup: ObservableObject {
         self.rest = frame
         self.screenFrame = screen
         // Placed out of sight before it is ordered in, so the search box keeps the focus it takes.
-        if entrance != .none { slideSurface(panel, rest: frame, screen: screen, from: entrance, entering: true) }
+        if entrance != .none { slideSurface(panel, rest: frame, screen: screen, from: entrance, entering: true, measured: isWindows11 && id == "start") }
         if key { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }
         self.panel = panel
         self.id = id
@@ -802,7 +806,7 @@ struct AppButton: View {
     private var iconWithBadge: some View {
         Image(nsImage: item.icon)
             // Mac icons carry their own margin, so they need a bigger box to look Windows 11 sized.
-            .resizable().scaledToFit().frame(width: isWindows11 ? 28 : 24, height: isWindows11 ? 28 : 24)
+            .resizable().scaledToFit().frame(width: isWindows11 ? 30 : 24, height: isWindows11 ? 30 : 24)
             .overlay(alignment: .bottomTrailing) { if let badge = item.badge { Badge(text: badge) } }
             // Timed from a recording of Windows: up 4pt when brought back, down 2pt when minimized; there, a beat, back.
             .keyframeAnimator(initialValue: CGFloat(0), trigger: bounces) { icon, travel in
@@ -833,6 +837,7 @@ struct AppButton: View {
             .overlay(alignment: .bottom) {
                 if item.open {
                     Capsule().fill(item.active ? Theme.underline : Color(white: 0.6)).frame(width: item.active ? 16 : 6, height: 3)
+                        .offset(y: -1)
                         .animation(.easeOut(duration: 0.17), value: item.active)
                 }
             }

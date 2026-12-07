@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-let previewCardWidth: CGFloat = 224
-let previewHeight: CGFloat = 196
+// Windows 11's are measured from a recording: a 177x110 picture under a 40pt title.
+var previewCardWidth: CGFloat { isWindows11 ? 193 : 224 }
+var previewHeight: CGFloat { isWindows11 ? 158 : 196 }
 
 private typealias MainConnection = @convention(c) () -> UInt32
 private typealias Capture = @convention(c) (UInt32, UnsafeMutablePointer<UInt32>, UInt32, UInt32) -> Unmanaged<CFArray>?
@@ -26,21 +27,22 @@ struct PreviewStrip: View {
     @ObservedObject var model: AppModel
     let itemID: String
     @State private var shots: [CGWindowID: NSImage] = [:]
+    @State private var hovered: CGWindowID?
     private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     private var item: AppItem? { model.items.first { $0.id == itemID } }
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
+            HStack(spacing: isWindows11 ? 0 : 4) {
                 if let item {
                     ForEach(item.windows) { card($0, item) }
                 }
             }
-            .padding(4)
+            .padding(isWindows11 ? 0 : 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(Color(red: 0.21, green: 0.27, blue: 0.32))
+        .background(isWindows11 ? Theme.panel : Color(red: 0.21, green: 0.27, blue: 0.32))
         .onAppear(perform: capture)
         .onReceive(tick) { _ in capture() }
     }
@@ -53,22 +55,25 @@ struct PreviewStrip: View {
     }
 
     private func card(_ window: Win, _ item: AppItem) -> some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                Image(nsImage: item.icon).resizable().frame(width: 18, height: 18)
-                Text(window.title).font(Theme.font(14)).lineLimit(1)
+        VStack(spacing: isWindows11 ? 4 : 8) {
+            HStack(spacing: isWindows11 ? 8 : 10) {
+                Image(nsImage: item.icon).resizable().frame(width: isWindows11 ? 16 : 18, height: isWindows11 ? 16 : 18)
+                Text(window.title).font(Theme.font(isWindows11 ? 12 : 14)).lineLimit(1)
                 Spacer(minLength: 0)
-                CloseButton { model.close(window) }
+                // Windows 11 shows the cross only under the mouse.
+                CloseButton { model.close(window) }.opacity(!isWindows11 || hovered == window.id ? 1 : 0)
             }
-            .padding(.leading, 6)
+            .padding(.leading, isWindows11 ? 0 : 6)
             .frame(height: 30)
             Image(nsImage: shots[window.id] ?? item.icon)
                 .resizable().scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: isWindows11 ? 4 : 0))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(8)
-        .frame(width: previewCardWidth, height: previewHeight - 8)
+        .padding(.horizontal, 8).padding(.top, isWindows11 ? 6 : 8).padding(.bottom, 8)
+        .frame(width: previewCardWidth, height: isWindows11 ? previewHeight : previewHeight - 8)
         .hoverFill()
+        .onHover { hovered = $0 ? window.id : hovered == window.id ? nil : hovered }
         .onTapGesture { bar.popup.close(); model.focus(window, of: item) }
         .accessibilityAddTraits(.isButton)
         .buttonStyle(.plain)
@@ -83,7 +88,7 @@ private struct CloseButton: View {
         Button(action: action) {
             Glyph(code: 0xE8BB, fallback: "xmark", size: 12)
                 .frame(width: 30, height: 30)
-                .background(over ? Color(red: 0.91, green: 0.07, blue: 0.14) : .clear)
+                .background(over ? Color(red: 0.77, green: 0.17, blue: 0.11) : .clear, in: RoundedRectangle(cornerRadius: isWindows11 ? 4 : 0))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

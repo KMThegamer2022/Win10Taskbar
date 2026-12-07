@@ -283,7 +283,8 @@ struct MonthView: View {
 
     private func arrow(_ code: Int, _ label: String, _ by: Int) -> some View {
         Button { month = calendar.date(byAdding: .month, value: by, to: month) ?? month } label: {
-            Glyph(code: code, fallback: by < 0 ? "chevron.up" : "chevron.down", size: 12).frame(width: 30, height: 24).contentShape(Rectangle())
+            Glyph(code: code, fallback: by < 0 ? "chevron.up" : "chevron.down", size: isWindows11 ? 8 : 12)
+                .frame(width: isWindows11 ? 40 : 30, height: 24).contentShape(Rectangle())
         }
         .accessibilityLabel(label)
     }
@@ -291,24 +292,27 @@ struct MonthView: View {
     var body: some View {
         let symbols = calendar.shortStandaloneWeekdaySymbols
         let weekdays = (0..<7).map { String(symbols[($0 + calendar.firstWeekday - 1) % 7].prefix(2)) }
-        VStack(spacing: 4) {
-            HStack {
-                Text(month, format: .dateTime.month(.wide).year()).font(Theme.font(14))
+        // Windows 11's rows, measured from a recording: a 56pt title, 44pt weekdays and 42pt weeks.
+        let eleven = isWindows11
+        VStack(spacing: eleven ? 0 : 4) {
+            HStack(spacing: eleven ? 0 : 8) {
+                Text(month, format: .dateTime.month(.wide).year()).font(Theme.font(14)).fontWeight(eleven ? .semibold : .regular)
                 Spacer()
-                arrow(0xE70E, "Previous month", -1)
-                arrow(0xE70D, "Next month", 1)
+                arrow(eleven ? 0xEDDB : 0xE70E, "Previous month", -1)
+                arrow(eleven ? 0xEDDC : 0xE70D, "Next month", 1)
             }
+            .padding(.leading, eleven ? 14 : 0).padding(.trailing, eleven ? 2 : 0).frame(height: eleven ? 56 : nil)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 7), spacing: 0) {
-                ForEach(weekdays, id: \.self) { Text($0).frame(height: 22) }
+                ForEach(weekdays, id: \.self) { Text($0).fontWeight(isWindows11 ? .semibold : .regular).frame(height: isWindows11 ? 44 : 22) }
                 ForEach(monthGrid(month, calendar: calendar), id: \.self) { day in
                     let today = calendar.isDateInToday(day)
                     Button { selected = day } label: {
                         Text("\(calendar.component(.day, from: day))")
                             .opacity(calendar.isDate(day, equalTo: month, toGranularity: .month) ? 1 : 0.4)
                             .foregroundStyle(today && isWindows11 ? Color.black : Color.white)
-                            .frame(maxWidth: .infinity, minHeight: isWindows11 ? 38 : 26)
+                            .frame(maxWidth: .infinity, minHeight: isWindows11 ? 42 : 26)
                             .background {
-                                if isWindows11 { Circle().fill(today ? Theme.underline : .clear).frame(width: 36, height: 36) }
+                                if isWindows11 { Circle().fill(today ? Theme.underline : .clear).frame(width: 40, height: 40) }
                                 else { Rectangle().fill(today ? Theme.accent : .clear) }
                             }
                             .border(!isWindows11 && calendar.isDate(day, inSameDayAs: selected) ? Theme.underline : .clear, width: 2)

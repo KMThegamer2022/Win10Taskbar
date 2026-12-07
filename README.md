@@ -28,3 +28,5 @@ Windows, its logos, icons, fonts, cursors and wallpapers belong to Microsoft. Th
 fan project, not affiliated with or endorsed by Microsoft.
 
 `./snapshot.sh <folder>` draws every surface offscreen at one pixel per point, to compare with Windows screenshots.
+
+**Weather (Windows 11 theme):** with location access allowed, the taskbar sends your location, rounded to about 11 km, to [open-meteo.com](https://open-meteo.com) every half hour. Without access it shows nothing and sends nothing.
