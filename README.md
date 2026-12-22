@@ -3,7 +3,7 @@
 Turns the macOS Dock into a Windows 10 or Windows 11 taskbar. Native Swift (AppKit and SwiftUI).
 Quitting the app puts the Dock back.
 
-Needs macOS 14 or later on an Apple silicon Mac.
+Needs macOS 14 or later on an Apple silicon or Intel Mac.
 
 ## Install
 

@@ -11,7 +11,20 @@ enum Theme {
     static func rgb(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r / 255, green: g / 255, blue: b / 255) }
     static var hover: Color { Color.white.opacity(isWindows11 ? 0.08 : 0.12) }
     static var activeFill: Color { Color.white.opacity(isWindows11 ? 0.1 : 0.18) }
-    static var underline: Color { isWindows11 ? rgb(76, 194, 255) : Color(red: 0.46, green: 0.73, blue: 0.93) }
+    static var underline: Color { isWindows11 ? Color(nsColor: accentLight) : Color(red: 0.46, green: 0.73, blue: 0.93) }
+    /// Windows dark mode draws the accent's light shade. Mac's default blue maps to Windows' default; other accents are lightened.
+    /// "Show accent color on Start and taskbar": Windows tints both with a deep shade of the accent. Off by default, as there.
+    static var accentSurface: Color {
+        let chosen = UserDefaults.standard.object(forKey: "AppleAccentColor") as? Int
+        let base = chosen == nil || chosen == 4 ? NSColor(srgbRed: 0, green: 120 / 255, blue: 215 / 255, alpha: 1)
+            : NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
+        return Color(nsColor: base.blended(withFraction: 0.6, of: .black) ?? base).opacity(0.85)
+    }
+    static var accentLight: NSColor {
+        let chosen = UserDefaults.standard.object(forKey: "AppleAccentColor") as? Int
+        if chosen == nil || chosen == 4 { return NSColor(srgbRed: 76 / 255, green: 194 / 255, blue: 1, alpha: 1) }
+        return NSColor.controlAccentColor.usingColorSpace(.sRGB)?.blended(withFraction: 0.35, of: .white) ?? .systemBlue
+    }
     static var accent: Color { Color(red: 0, green: 0.47, blue: 0.84) }
     static func font(_ size: CGFloat) -> Font {
         let name = isWindows11 ? "SegoeUIVariableStatic-1900000-a8000" : "SegoeUI"
@@ -40,9 +53,9 @@ struct HoverFill: ViewModifier {
     var inset: CGFloat = 0   // the highlight stops short of the top and bottom; clicks still land there
     @State private var over = false
     func body(content: Content) -> some View {
-        content.background(RoundedRectangle(cornerRadius: isWindows11 ? 5 : 0).fill(over ? Theme.hover : .clear).padding(.vertical, inset))
-            .background(RoundedRectangle(cornerRadius: isWindows11 ? 5 : 0).fill(base).padding(.vertical, inset))
-            .animation(.easeOut(duration: 0.08), value: over)
+        content.background(RoundedRectangle(cornerRadius: isWindows11 ? 4 : 0).fill(over ? Theme.hover : .clear).padding(.vertical, inset))
+            .background(RoundedRectangle(cornerRadius: isWindows11 ? 4 : 0).fill(base).padding(.vertical, inset))
+            .animation(.linear(duration: 0.083), value: over)   // Windows' "bare minimum" fade
             .contentShape(Rectangle()).onHover { over = $0 }
     }
 }
@@ -95,6 +108,7 @@ private final class Glide: NSObject {
     private let to: NSPoint
     private let entering: Bool
     private let move: (NSPoint) -> Void
+    private let fade: ((CGFloat) -> Void)?
     private let done: (() -> Void)?
     private var link: CADisplayLink?
     private var start: CFTimeInterval?
@@ -102,17 +116,20 @@ private final class Glide: NSObject {
     private var duration: Double { measured ? 0.3 : entering ? 0.25 : 0.167 }
 
     static func run(_ item: AnyObject, in window: NSWindow, from: NSPoint, to: NSPoint, entering: Bool, measured: Bool = false,
-                    move: @escaping (NSPoint) -> Void, done: (() -> Void)?) {
+                    move: @escaping (NSPoint) -> Void, fade: ((CGFloat) -> Void)? = nil, done: (() -> Void)?) {
         let key = ObjectIdentifier(item)
+        let takingOver = running[key] != nil
         running[key]?.link?.invalidate()   // a new move takes over from wherever the last one got to
         running[key] = nil
+        if entering, !takingOver { fade?(0) }   // a fresh entrance starts unseen; one taking over keeps its fade
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             move(to)
+            fade?(1)
             done?()
             return
         }
         window.displayIfNeeded()   // draw first, so the opening frames aren't spent on it
-        let glide = Glide(key: key, from: from, to: to, entering: entering, measured: measured, move: move, done: done)
+        let glide = Glide(key: key, from: from, to: to, entering: entering, measured: measured, move: move, fade: fade, done: done)
         running[key] = glide
         // The screen's link, not the window's: a window waiting wholly off screen never gets a tick.
         glide.link = (window.screen ?? NSScreen.main)?.displayLink(target: glide, selector: #selector(step))
@@ -121,8 +138,9 @@ private final class Glide: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + glide.duration + 0.15) { glide.finish() }
     }
 
-    private init(key: ObjectIdentifier, from: NSPoint, to: NSPoint, entering: Bool, measured: Bool, move: @escaping (NSPoint) -> Void, done: (() -> Void)?) {
-        (self.key, self.from, self.to, self.entering, self.measured, self.move, self.done) = (key, from, to, entering, measured, move, done)
+    private init(key: ObjectIdentifier, from: NSPoint, to: NSPoint, entering: Bool, measured: Bool, move: @escaping (NSPoint) -> Void,
+                 fade: ((CGFloat) -> Void)?, done: (() -> Void)?) {
+        (self.key, self.from, self.to, self.entering, self.measured, self.move, self.fade, self.done) = (key, from, to, entering, measured, move, fade, done)
     }
 
     @objc private func step(_ link: CADisplayLink) {
@@ -131,6 +149,7 @@ private final class Glide: NSObject {
         let t = min(1, (link.targetTimestamp - began) / duration)
         let progress = measured ? windowsEase(t) : sineEase(t, entering: entering)
         move(NSPoint(x: from.x + (to.x - from.x) * progress, y: from.y + (to.y - from.y) * progress))
+        fade?(slideFade(elapsed: t * duration, duration: duration, entering: entering))
         if t >= 1 { finish() }
     }
 
@@ -139,22 +158,32 @@ private final class Glide: NSObject {
         link?.invalidate()
         Self.running[key] = nil
         move(to)
+        fade?(entering ? 1 : 0)
         done?()
+        if !entering { fade?(1) }   // done has hidden it; next time it must not come back see-through
     }
+}
+
+/// Windows' flyouts fade as they slide (83ms linear): in at the start, out in the last 83ms.
+func slideFade(elapsed: Double, duration: Double, entering: Bool) -> CGFloat {
+    CGFloat(max(0, min(1, (entering ? elapsed : duration - elapsed) / 0.083)))
 }
 
 private var slidingUntil: CFTimeInterval = 0
 /// True while a surface is moving or being scrolled. The app's polling waits: one window refresh costs several frames.
 var isSliding: Bool { CACurrentMediaTime() < slidingUntil }
+/// A full-screen Space has the display, so a game is showing. The polling stands down until it goes:
+/// window captures and Accessibility queries contend with the game for the WindowServer and its main thread.
+var systemQuiet = false
 private func holdPolling(for seconds: Double) { slidingUntil = max(slidingUntil, CACurrentMediaTime() + seconds) }
 private func holdPolling(entering: Bool) { holdPolling(for: entering ? 0.3 : 0.22) }
 
 /// Slides a whole window. Skipped with Reduce Motion.
-func slide(_ window: NSWindow, to frame: NSRect, entering: Bool, measured: Bool = false, done: (() -> Void)? = nil) {
+func slide(_ window: NSWindow, to frame: NSRect, entering: Bool, measured: Bool = false, fades: Bool = false, done: (() -> Void)? = nil) {
     holdPolling(entering: entering)
     if window.frame.size != frame.size { window.setFrame(NSRect(origin: window.frame.origin, size: frame.size), display: true) }
     Glide.run(window, in: window, from: window.frame.origin, to: frame.origin, entering: entering, measured: measured,
-              move: { window.setFrameOrigin($0) }, done: done)
+              move: { window.setFrameOrigin($0) }, fade: fades ? { window.alphaValue = $0 } : nil, done: done)
 }
 
 /// Where a surface waits before sliding in: wholly below the bar's top edge, or past the right edge.
@@ -185,7 +214,7 @@ func slideSurface(_ window: NSWindow, rest: NSRect, screen: NSRect, from entranc
     if entrance == .right, !spills(rest, screen: screen, others: NSScreen.screens.map(\.frame)) {
         let away = hiddenFrame(rest, from: .right, screen: screen)
         if entering { window.setFrame(away, display: true) }
-        slide(window, to: entering ? rest : away, entering: entering, measured: measured, done: done)
+        slide(window, to: entering ? rest : away, entering: entering, measured: measured, fades: true, done: done)
         return
     }
     let frame = slideWindow(rest, from: entrance, screen: screen)
@@ -208,7 +237,7 @@ func slideSurface(_ window: NSWindow, rest: NSRect, screen: NSRect, from entranc
     if window.hasShadow { clip.shadow_ = true }
     window.hasShadow = false
     Glide.run(host, in: window, from: host.frame.origin, to: entering ? home : out, entering: entering, measured: measured,
-              move: { host.setFrameOrigin($0) }, done: {
+              move: { host.setFrameOrigin($0) }, fade: { host.alphaValue = $0 }, done: {
         if entering { window.hasShadow = clip.shadow_; window.invalidateShadow() }
         done?()
     })
@@ -377,8 +406,8 @@ func barRepair(fullScreen: Bool, onScreen: Bool, startOpen: Bool) -> Bool? {
     return onScreen && !startOpen ? false : nil   // Start may show the bar over full screen
 }
 
-/// Kept so a disappearance that gets repaired can still be diagnosed.
-private func noteRepair(_ message: String) {
+/// Kept so a disappearance that gets repaired can still be diagnosed. Internal: polling notes here too.
+func noteRepair(_ message: String) {
     let url = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Logs/Win10Taskbar.log")
     var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
     text = String((text + "\(Date()) \(message)\n").suffix(50_000))
@@ -397,12 +426,20 @@ final class Bar {
     private var keyMonitors: [Any] = []
     private var revealed: NSScreen?   // a full-screen display whose bar the mouse has brought up
     private var themeWatch: AnyCancellable?
+    private var displaysWatch: AnyCancellable?
+    private var autoHideWatch: AnyCancellable?
 
     init() {
         layout()
         repairTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.repair() }
         themeWatch = Settings.shared.$windows11.removeDuplicates().dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.themeChanged() }
+        }
+        displaysWatch = Settings.shared.$allDisplays.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.popup.close(); self?.layout() }
+        }
+        autoHideWatch = Settings.shared.$autoHide.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.revealed = nil; self?.layout() }
         }
         // Global covers other apps, local covers our own Start menu so a second tap closes it.
         keyMonitors = [
@@ -462,8 +499,9 @@ final class Bar {
         toggleStart()
     }
 
+    /// Whether this display's bar waits below the edge: over a full-screen app, or always when it hides itself.
     private func isFull(_ screen: NSScreen) -> Bool {
-        model.fullScreen.contains("Main") || model.fullScreen.contains(screen.displayUUID)
+        Settings.shared.autoHide || model.fullScreen.contains("Main") || model.fullScreen.contains(screen.displayUUID)
     }
 
     /// Over a full-screen app the bar waits below the bottom edge, as Windows' auto-hidden one does.
@@ -493,7 +531,7 @@ final class Bar {
 
     /// Like Windows, the taskbar comes with Start over a full-screen app, and leaves with it.
     private func showBarOverFullScreen() {
-        guard let screen = NSScreen.underMouse, model.fullScreen.contains("Main") || model.fullScreen.contains(screen.displayUUID),
+        guard let screen = NSScreen.underMouse, isFull(screen),
               let panel = panels.first(where: { $0.screen == screen })?.panel else { return }
         panel.collectionBehavior.insert(.fullScreenAuxiliary)
         panel.orderFrontRegardless()
@@ -513,7 +551,7 @@ final class Bar {
         let visible = Set((CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
             .compactMap { $0[kCGWindowNumber as String] as? Int })
         for (screen, panel) in panels {
-            let full = model.fullScreen.contains("Main") || model.fullScreen.contains(screen.displayUUID)
+            let full = isFull(screen)
             guard let show = barRepair(fullScreen: full, onScreen: visible.contains(panel.windowNumber), startOpen: popup.id == "start" || revealed == screen) else { continue }
             noteRepair("bar \(show ? "missing, showing" : "over full screen, hiding"): appKitVisible=\(panel.isVisible) onActiveSpace=\(panel.isOnActiveSpace) fullScreen=\(model.fullScreen) frame=\(panel.frame) screen=\(screen.frame)")
             panel.orderOut(nil)
@@ -526,7 +564,8 @@ final class Bar {
 
     private func layout() {
         panels.forEach { $0.panel.orderOut(nil) }
-        panels = NSScreen.screens.map { screen in
+        // "Show my taskbar on all displays" off: only the main display (the first, with the menu bar) keeps one.
+        panels = NSScreen.screens.enumerated().filter { $0.offset == 0 || Settings.shared.allDisplays }.map(\.element).map { screen in
             let frame = NSRect(x: screen.frame.minX, y: screen.frame.minY, width: screen.frame.width, height: barHeight)
             let panel = makePanel(TaskbarView(bar: self, model: model, popup: popup), frame: frame)
             panel.hasShadow = !isWindows11   // the shadow puts a black rim above the white line
@@ -537,7 +576,7 @@ final class Bar {
 
     private func showPanels(except full: Set<String>) {
         for (screen, panel) in panels {
-            if full.contains("Main") || full.contains(screen.displayUUID) {
+            if Settings.shared.autoHide || full.contains("Main") || full.contains(screen.displayUUID) {
                 panel.orderOut(nil)
             } else {
                 panel.orderFrontRegardless()
@@ -558,12 +597,37 @@ final class Bar {
         model.refresh()
     }
 
+    /// Windows' right-click on Start (Win+X): the system tools, then the power choices.
+    func startButtonEntries() -> [MenuEntry] {
+        let open = { (path: String) in _ = NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+        let pane = { (id: String) in _ = NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:" + id)!) }
+        let taskManager = "/Applications/Task Manager.app"
+        return [MenuEntry("Installed apps") { open("/Applications") },
+                MenuEntry("Power Options") { pane("com.apple.Battery-Settings.extension") },
+                MenuEntry("System") { pane("com.apple.SystemProfiler.AboutExtension") },
+                MenuEntry("Network Connections") { pane("com.apple.Network-Settings.extension") },
+                MenuEntry("Terminal") { open("/System/Applications/Utilities/Terminal.app") },
+                MenuEntry("Task Manager") {
+                    open(FileManager.default.fileExists(atPath: taskManager) ? taskManager : "/System/Applications/Utilities/Activity Monitor.app")
+                },
+                MenuEntry("Settings") { SettingsWindow.shared.show() },
+                MenuEntry("File Explorer") { [weak self] in self?.openFileExplorer() },
+                .separator,
+                MenuEntry("Sleep") { sleepNow() },
+                MenuEntry("Shut down") { power("aevtrsdn") },
+                MenuEntry("Restart") { power("aevtrrst") },
+                MenuEntry("Sign out") { power("aevtlogo") },
+                .separator,
+                MenuEntry("Desktop") { [weak self] in self?.tray.toggleDesktop() }]
+    }
+
     func toggleStart() {
         if popup.id == "start" { return popup.close() }
         start.reload()
         if isWindows11, let screen = NSScreen.underMouse?.frame {
             let size = CGSize(width: 832, height: min(864, screen.height - barHeight - 24))
-            popup.show("start", size: size, x: screen.midX - size.width / 2, key: true) {
+            let left = UserDefaults.standard.string(forKey: "taskbarAlignment") == "left"   // Start follows the bar's alignment
+            popup.show("start", size: size, x: left ? screen.minX + 12 : screen.midX - size.width / 2, key: true) {
                 Windows11Start(bar: self, start: start)
             }
         } else {
@@ -590,6 +654,8 @@ struct TaskbarView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var popup: Popup
     @State private var overStart = false
+    @AppStorage("taskbarTaskView") private var showTaskView = true
+    @AppStorage("accentOnStartTaskbar") private var accentSurfaces = false
 
     var body: some View {
         Group {
@@ -597,17 +663,18 @@ struct TaskbarView: View {
         }
         .buttonStyle(.plain)
         .frame(height: barHeight)
-        .background(Theme.bar)
+        .background(accentSurfaces && isWindows11 ? Theme.accentSurface : Theme.bar)
         .background { if isWindows11 { Blur() } else { Rectangle().fill(.ultraThinMaterial) } }
         // Windows 11 dark edges the bar with a dim white hairline (#fff6, one pixel).
         .overlay(alignment: .top) { if isWindows11 { Color.white.opacity(0.4).frame(height: 0.5).allowsHitTesting(false) } }
         .winMenu {
-            [MenuEntry("Open Start menu", action: bar.toggleStart),
-             MenuEntry("Taskbar settings") { SettingsWindow.shared.show() },
-             MenuEntry("Start at login", checked: Settings.shared.startsAtLogin) { Settings.shared.setStartAtLogin(!Settings.shared.startsAtLogin) },
-             MenuEntry("Check for updates") { Updater.check(asked: true) },
-             .separator,
-             MenuEntry("Exit Taskbar") { NSApp.terminate(nil) }]
+            // Windows 11 offers only these two; login, updates and Exit live in Taskbar settings.
+            [MenuEntry("Task Manager") {
+                let taskManager = "/Applications/Task Manager.app"
+                NSWorkspace.shared.open(URL(fileURLWithPath: FileManager.default.fileExists(atPath: taskManager)
+                    ? taskManager : "/System/Applications/Utilities/Activity Monitor.app"))
+             },
+             MenuEntry("Taskbar settings") { Settings.shared.page = "taskbar"; SettingsWindow.shared.show() }]
         }
         // It can also be switched off in System Settings, so re-read when the mouse comes to the bar.
         .onHover { if $0 { Settings.shared.refresh() } }
@@ -624,6 +691,7 @@ struct TaskbarView: View {
             }
             .onHover { overStart = $0 }
             .accessibilityLabel("Start")
+            .winMenu { bar.startButtonEntries() }
 
             Button(action: bar.toggleStart) {
                 HStack(spacing: 10) {
@@ -637,13 +705,15 @@ struct TaskbarView: View {
                 .background(Color(white: 0.95))
             }
 
-            Button {
-                bar.popup.close()
-                NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mission Control.app"))
-            } label: {
-                Glyph(code: 0xE7C4, fallback: "rectangle.on.rectangle", size: 22).frame(width: 48, height: barHeight).hoverFill()
+            if showTaskView {
+                Button {
+                    bar.popup.close()
+                    TaskView.shared?.toggle()
+                } label: {
+                    Glyph(code: 0xE7C4, fallback: "rectangle.on.rectangle", size: 22).frame(width: 48, height: barHeight).hoverFill()
+                }
+                .accessibilityLabel("Task view")
             }
-            .accessibilityLabel("Task view")
 
             // shortcut: buttons shrink to fit but never scroll, add an overflow flyout if ~25+ apps matter
             HStack(spacing: 1) {
@@ -735,6 +805,7 @@ struct AppButton: View {
     @State private var width: CGFloat = 48
     @State private var bounces = 0
     @State private var direction: CGFloat = -1
+    @AppStorage("taskbarBadges") private var showBadges = true
 
     private func bounce(_ way: CGFloat) {
         guard isWindows11, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
@@ -757,9 +828,7 @@ struct AppButton: View {
         Button {
             clicked = true
             if item.url.lastPathComponent == "Finder.app" {
-                bar.popup.close()
-                Explorer.shared.toggle()
-                model.refresh()
+                bar.openFileExplorer(toggle: true)
             } else if item.windows.count > 1 {
                 showPreview()
             } else {
@@ -807,7 +876,7 @@ struct AppButton: View {
         Image(nsImage: item.icon)
             // Mac icons carry their own margin, so they need a bigger box to look Windows 11 sized.
             .resizable().scaledToFit().frame(width: isWindows11 ? 30 : 24, height: isWindows11 ? 30 : 24)
-            .overlay(alignment: .bottomTrailing) { if let badge = item.badge { Badge(text: badge) } }
+            .overlay(alignment: .bottomTrailing) { if showBadges, let badge = item.badge { Badge(text: badge) } }
             // Timed from a recording of Windows: up 4pt when brought back, down 2pt when minimized; there, a beat, back.
             .keyframeAnimator(initialValue: CGFloat(0), trigger: bounces) { icon, travel in
                 icon.offset(y: travel * direction)
@@ -833,7 +902,7 @@ struct AppButton: View {
     private var windows11Face: some View {
         iconWithBadge
             .frame(width: 40, height: 40)
-            .background(item.active ? Theme.activeFill : over ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .background(item.active ? Theme.activeFill : over ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 4))
             .overlay(alignment: .bottom) {
                 if item.open {
                     Capsule().fill(item.active ? Theme.underline : Color(white: 0.6)).frame(width: item.active ? 16 : 6, height: 3)
@@ -850,11 +919,13 @@ struct AppButton: View {
             ? [MenuEntry("File Explorer") { Explorer.shared.show() }, MenuEntry("Open Finder") { model.open(item.url) }]
             : [MenuEntry(item.app == nil ? "Open \(item.name)" : item.name) { model.open(item.url) }]
         entries.append(MenuEntry(model.pins.contains(item.id) ? "Unpin from taskbar" : "Pin to taskbar") { model.togglePin(item.id) })
-        if !item.windows.isEmpty {
-            entries.append(MenuEntry("Close all windows") { item.windows.forEach(model.close) })
-        }
-        if let app = item.app {
-            entries += [.separator, MenuEntry("Quit") { app.terminate() }]
+        // Windows has no Quit here: closing an app's last window is how it ends, so a windowless running app quits.
+        if item.windows.count > 1 {
+            entries += [.separator, MenuEntry("Close all windows") { item.windows.forEach(model.close) }]
+        } else if let window = item.windows.first {
+            entries += [.separator, MenuEntry("Close window") { model.close(window) }]
+        } else if let app = item.app {
+            entries += [.separator, MenuEntry("Close window") { app.terminate() }]
         }
         return entries
     }

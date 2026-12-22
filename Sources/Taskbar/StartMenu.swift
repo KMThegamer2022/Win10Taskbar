@@ -61,6 +61,25 @@ func sleepNow() {
     _ = try? Process.run(URL(fileURLWithPath: "/usr/bin/pmset"), arguments: ["sleepnow"])
 }
 
+/// Windows' account picture menu. No Switch user: macOS gives other apps no public way to open the login window.
+func accountEntries() -> [MenuEntry] {
+    [MenuEntry("Change account settings") { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Library/PreferencePanes/Accounts.prefPane")) },
+     MenuEntry("Lock") { lockNow() },
+     MenuEntry("Sign out") { power("aevtlogo") }]   // loginwindow asks first, as with shut down
+}
+
+/// Locks the Mac as Control-Command-Q does. shortcut: a private call in login.framework; if it ever goes,
+/// falls back to sleeping the display, which locks only when a password is asked for after sleep.
+func lockNow() {
+    typealias Lock = @convention(c) () -> Int32
+    if let lib = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY),
+       let fn = dlsym(lib, "SACLockScreenImmediate") {
+        _ = unsafeBitCast(fn, to: Lock.self)()
+    } else {
+        _ = try? Process.run(URL(fileURLWithPath: "/usr/bin/pmset"), arguments: ["displaysleepnow"])
+    }
+}
+
 func power(_ action: String) {
     // loginwindow shows its own confirmation dialog for restart and shut down.
     var error: NSDictionary?
@@ -91,7 +110,7 @@ struct StartMenuView: View {
         bar.popup.close()
         // Folders (and Finder itself) open in File Explorer; apps and other bundles have an extension.
         if url.lastPathComponent == "Finder.app" {
-            Explorer.shared.show()
+            bar.openFileExplorer()
         } else if url.hasDirectoryPath, url.pathExtension.isEmpty {
             Explorer.shared.show(url)
         } else {
@@ -102,7 +121,7 @@ struct StartMenuView: View {
     private var rail: some View {
         VStack(spacing: 0) {
             Spacer()
-            railButton(0xE77B, "person.circle", "Account") { open(URL(fileURLWithPath: "/System/Library/PreferencePanes/Accounts.prefPane")) }
+            railButton(0xE77B, "person.circle", "Account") { WindowsMenu.shared.show(accountEntries(), light: false) }
             railButton(0xE8A5, "doc", "Documents") { open(URL(fileURLWithPath: NSHomeDirectory() + "/Documents")) }
             railButton(0xE91B, "photo", "Pictures") { open(URL(fileURLWithPath: NSHomeDirectory() + "/Pictures")) }
             railButton(0xE713, "gearshape", "Settings") { open(URL(fileURLWithPath: "/System/Applications/System Settings.app")) }

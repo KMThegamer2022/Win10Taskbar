@@ -88,8 +88,9 @@ struct AppItem: Identifiable, Equatable {
 }
 
 /// New frame for a window that would sit under the bar, in top-left coordinates. nil = leave it alone.
-func clamped(_ frame: CGRect, screen: CGRect) -> CGRect? {
-    let barTop = screen.maxY - barHeight
+func clamped(_ frame: CGRect, screen: CGRect, bar: CGFloat = barHeight) -> CGRect? {
+    guard bar > 0 else { return nil }
+    let barTop = screen.maxY - bar
     guard screen.contains(CGPoint(x: frame.midX, y: frame.minY)), frame.maxY > barTop else { return nil }
     var result = frame
     if barTop - frame.minY >= 100 {
@@ -232,7 +233,7 @@ final class AppModel: ObservableObject {
 
     /// Cheap enough for the fast timer: refresh as soon as a window appears or leaves, not at the next poll.
     private func checkWindows() {
-        if isSliding { return }
+        if isSliding || systemQuiet { return }
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let now = Set(list.filter { $0[kCGWindowLayer as String] as? Int == 0 }.compactMap { $0[kCGWindowNumber as String] as? CGWindowID })
         guard now != onScreen else { return }
@@ -261,8 +262,10 @@ final class AppModel: ObservableObject {
 
     private func checkFullScreen() {
         let full = displaysInFullScreenSpace()
+        systemQuiet = !full.isEmpty   // a game has the display: the polling stands down until it leaves
         if full != fullScreen {
             fullScreen = full
+            noteRepair(full.isEmpty ? "full-screen app gone: polling resumed" : "full-screen app showing: polling paused \(full)")
             checkFocusAfterSpaceSwitch()
         }
     }
@@ -270,6 +273,8 @@ final class AppModel: ObservableObject {
     private var refreshWaiting = false
 
     func refresh() {
+        // Over a full-screen game: the Accessibility walk would land on the game's own main thread.
+        guard !systemQuiet else { return }
         // Late rather than dropped: a click or app switch may be why it was asked for.
         if isSliding {
             // One catch-up only: a long scroll must not queue a pile of them to run at once.
@@ -282,9 +287,10 @@ final class AppModel: ObservableObject {
         let running = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && $0.processIdentifier != getpid() && $0.bundleURL != nil
         }
-        let byPath = Dictionary(running.map { ($0.bundleURL!.path, $0) }, uniquingKeysWith: { first, _ in first })
+        let paths = running.map { appPath($0.bundleURL!.path, id: $0.bundleIdentifier, pins: pins) }
+        let byPath = Dictionary(zip(paths, running), uniquingKeysWith: { first, _ in first })
         var nextOrder = order.filter { byPath[$0] != nil || pins.contains($0) }
-        for path in pins + running.map({ $0.bundleURL!.path }) where !nextOrder.contains(path) { nextOrder.append(path) }
+        for path in pins + paths where !nextOrder.contains(path) { nextOrder.append(path) }
         order = nextOrder
 
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -308,7 +314,7 @@ final class AppModel: ObservableObject {
                            windows: list,
                            active: (open && app?.processIdentifier == front && app?.isHidden == false && isLit(app!, list)) || (explorer && Explorer.shared.isKey),
                            open: shown,
-                           badge: open ? badges[path] : nil)
+                           badge: open ? badges[path] ?? badges[app?.bundleURL?.path ?? path] : nil)
         }
         if next != items { items = next }
     }
@@ -342,7 +348,7 @@ final class AppModel: ObservableObject {
               let size = axValue(window, kAXSizeAttribute, .cgSize, CGSize.zero),
               // The one display whose taskbar this window sits under, if any.
               var target = NSScreen.screens.lazy.compactMap({
-                  clamped(CGRect(origin: origin, size: size), screen: axRect($0.frame, primaryHeight: primary.frame.height))
+                  clamped(CGRect(origin: origin, size: size), screen: axRect($0.frame, primaryHeight: primary.frame.height), bar: barReserve($0))
               }).first
         else { return }
         if target.height != size.height, let value = AXValueCreate(.cgSize, &target.size) {
@@ -456,4 +462,11 @@ func appIcon(_ url: URL) -> NSImage {
     let icon = NSWorkspace.shared.icon(forFile: url.path)
     appIcons.setObject(icon, forKey: url.path as NSString)
     return icon
+}
+
+/// Self-updating apps (Discord) run from a new folder each version. One button: the pin with the same id, else the copy in /Applications.
+func appPath(_ running: String, id: String?, pins: [String], idAt: (String) -> String? = { Bundle(path: $0)?.bundleIdentifier }) -> String {
+    guard let id, !pins.contains(running) else { return running }
+    let home = "/Applications/" + (running as NSString).lastPathComponent
+    return (pins + [home]).first { idAt($0) == id } ?? running
 }

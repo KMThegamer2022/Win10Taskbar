@@ -7,10 +7,13 @@ struct MenuEntry: Identifiable {
     let id = UUID()
     let title: String
     var checked = false
+    /// Entries with a glyph at the start of a menu draw as Windows 11's row of icon buttons.
+    var glyph: Int?
     let action: (() -> Void)?
 
-    init(_ title: String, checked: Bool = false, action: @escaping () -> Void) {
+    init(_ title: String, glyph: Int? = nil, checked: Bool = false, action: @escaping () -> Void) {
         self.title = title
+        self.glyph = glyph
         self.checked = checked
         self.action = action
     }
@@ -39,13 +42,17 @@ func menuStep(_ selectable: [Bool], from: Int?, by: Int) -> Int? {
 // MARK: - menu
 
 private var menuRow: CGFloat { isWindows11 ? 32 : 28 }
+private let menuIconSize: CGFloat = 36
+
+/// How many leading entries form the icon row.
+func menuIconCount(_ entries: [MenuEntry]) -> Int { entries.prefix { $0.glyph != nil && $0.action != nil }.count }
 
 /// Tooltips: a rounded card in Windows 11, a square box in Windows 10.
 struct TooltipView: View {
     let text: String
     var body: some View {
         let label = Text(text).lineLimit(1).frame(maxWidth: .infinity, maxHeight: .infinity)
-        if isWindows11 { label.background(Theme.flyout).modifier(Flyout()) }
+        if isWindows11 { label.background(Theme.flyout).modifier(Flyout(corner: 4)) }
         else { label.background(Color(white: 0.17)).border(Color(white: 0.46)) }
     }
 }
@@ -61,7 +68,25 @@ struct MenuView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+            let icons = menuIconCount(entries)
+            if icons > 0 {
+                HStack(spacing: 4) {
+                    ForEach(0..<icons, id: \.self) { index in
+                        Button { WindowsMenu.shared.choose(index) } label: {
+                            Glyph(code: entries[index].glyph ?? 0, fallback: "circle", size: 16).frame(width: menuIconSize, height: menuIconSize)
+                                .background(state.highlighted == index ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 4))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { if $0 { state.highlighted = index } }
+                        .accessibilityLabel(entries[index].title)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 4).padding(.vertical, 2)
+                Color.gray.opacity(0.25).frame(height: 1).padding(.vertical, 3)
+            }
+            ForEach(Array(entries.enumerated()).dropFirst(icons), id: \.element.id) { index, entry in
                 if entry.action == nil {
                     Color.gray.opacity(isWindows11 ? 0.25 : 0.4).frame(height: 1).padding(.vertical, 3).padding(.horizontal, isWindows11 ? 0 : 10)
                 } else {
@@ -108,7 +133,9 @@ final class WindowsMenu {
         self.entries = entries
         state.highlighted = nil
         let widest = entries.map { ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width }.max() ?? 0
-        let size = CGSize(width: max(180, widest + 70), height: entries.reduce(6) { $0 + ($1.action == nil ? 7 : menuRow) })
+        let icons = menuIconCount(entries)
+        let rows = entries.dropFirst(icons).reduce(6) { $0 + ($1.action == nil ? 7 : menuRow) }
+        let size = CGSize(width: max(180, widest + 70, CGFloat(icons) * (menuIconSize + 4) + 8), height: rows + (icons > 0 ? menuIconSize + 4 + 7 : 0))
         // The Windows 11 theme is dark everywhere.
         let panel = makePanel(MenuView(entries: entries, light: light && !isWindows11, state: state).modifier(Flyout()),
                               frame: NSRect(origin: menuOrigin(at: point, size: size, screen: screen), size: size))
@@ -322,6 +349,9 @@ struct MonthView: View {
                 }
             }
         }
+        .overlay(ScrollCatcher { delta in
+            if delta != 0 { month = calendar.date(byAdding: .month, value: delta > 0 ? -1 : 1, to: month) ?? month }
+        })
         .buttonStyle(.plain)
     }
 }
@@ -335,7 +365,8 @@ private final class DialogWindow: NSWindow {
 
 /// A modal Windows message box with an OK button.
 func windowsAlert(title: String, message: String) {
-    let window = DialogWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 160), styleMask: [.borderless], backing: .buffered, defer: false)
+    let lines = message.split(separator: "\n", omittingEmptySubsequences: false).count
+    let window = DialogWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: CGFloat(max(160, 110 + lines * 20))), styleMask: [.borderless], backing: .buffered, defer: false)
     window.title = title
     window.isReleasedWhenClosed = false
     window.hasShadow = true

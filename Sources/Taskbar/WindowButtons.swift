@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 /// Windows "maximize": the whole display except the notch strip and the taskbar. Top-left coordinates.
-func maximizedFrame(screen: CGRect, topInset: CGFloat) -> CGRect {
-    CGRect(x: screen.minX, y: screen.minY + topInset, width: screen.width, height: screen.height - topInset - barHeight)
+func maximizedFrame(screen: CGRect, topInset: CGFloat, bar: CGFloat = barHeight) -> CGRect {
+    CGRect(x: screen.minX, y: screen.minY + topInset, width: screen.width, height: screen.height - topInset - bar)
 }
 
 private let captionSize = CGSize(width: 138, height: 30)
@@ -19,6 +19,73 @@ func cornerRects(_ window: CGRect) -> [CGRect] {
             CGPoint(x: window.maxX - cornerRadius, y: window.minY)].map { CGRect(origin: $0, size: size) }
 }
 
+/// Windows 11's snap layouts, as fractions of the screen (top-left origin): halves, two-thirds, thirds,
+/// half and two quarters, quarters. shortcut: the same five on every display; Windows varies them by size.
+let snapLayouts: [[CGRect]] = [
+    [CGRect(x: 0, y: 0, width: 0.5, height: 1), CGRect(x: 0.5, y: 0, width: 0.5, height: 1)],
+    [CGRect(x: 0, y: 0, width: 2.0 / 3, height: 1), CGRect(x: 2.0 / 3, y: 0, width: 1.0 / 3, height: 1)],
+    [CGRect(x: 0, y: 0, width: 1.0 / 3, height: 1), CGRect(x: 1.0 / 3, y: 0, width: 1.0 / 3, height: 1), CGRect(x: 2.0 / 3, y: 0, width: 1.0 / 3, height: 1)],
+    [CGRect(x: 0, y: 0, width: 0.5, height: 1), CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5), CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.5)],
+    [CGRect(x: 0, y: 0, width: 0.5, height: 0.5), CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5),
+     CGRect(x: 0, y: 0.5, width: 0.5, height: 0.5), CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.5)],
+]
+
+/// A layout zone in a screen area, both top-left origin, in whole points.
+func snapFrame(_ zone: CGRect, in area: CGRect) -> CGRect {
+    CGRect(x: area.minX + zone.minX * area.width, y: area.minY + zone.minY * area.height,
+           width: zone.width * area.width, height: zone.height * area.height).integral
+}
+
+/// The zone of `layout` under a point in a tile of `size`, or nil in the gaps between zones.
+func snapZone(at point: CGPoint, in layout: [CGRect], size: CGSize) -> Int? {
+    layout.firstIndex { zone in
+        CGRect(x: zone.minX * size.width + 1, y: zone.minY * size.height + 1,
+               width: zone.width * size.width - 2, height: zone.height * size.height - 2).contains(point)
+    }
+}
+
+struct SnapFlyout: View {
+    let pick: (CGRect) -> Void
+    // Which layout and which of its zones: layouts share zone shapes, so the shape alone would light several.
+    @State private var over: (layout: Int, zone: Int)?
+    private let tile = CGSize(width: 84, height: 52)
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(tile.width), spacing: 8), count: 3), spacing: 8) {
+            ForEach(snapLayouts.indices, id: \.self) { index in
+                let zones = snapLayouts[index]
+                ZStack(alignment: .topLeading) {
+                    ForEach(zones.indices, id: \.self) { z in
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(over?.layout == index && over?.zone == z ? Theme.underline : Color.white.opacity(0.18))
+                            .frame(width: zones[z].width * tile.width - 2, height: zones[z].height * tile.height - 2)
+                            .offset(x: zones[z].minX * tile.width + 1, y: zones[z].minY * tile.height + 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(width: tile.width, height: tile.height, alignment: .topLeading)
+                .contentShape(Rectangle())
+                // One hover and one click per layout tile, hit-tested against each zone's own frame.
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let point): over = snapZone(at: point, in: zones, size: tile).map { (index, $0) }
+                    case .ended: if over?.layout == index { over = nil }
+                    }
+                }
+                .onTapGesture { location in
+                    if let z = snapZone(at: location, in: zones, size: tile) { pick(zones[z]) }
+                }
+                .padding(4)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 4))
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.flyout)
+        .modifier(Flyout())
+    }
+}
+
 final class CaptionState: ObservableObject {
     @Published var maximized = false
     @Published var dark = false
@@ -31,6 +98,7 @@ struct CaptionButton: View {
     let label: String
     let dark: Bool
     var closes = false
+    var hover: ((Bool) -> Void)? = nil
     let action: () -> Void
     @State private var over = false
 
@@ -44,7 +112,7 @@ struct CaptionButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { over = $0 }
+        .onHover { over = $0; hover?($0) }
         .accessibilityLabel(label)
     }
 }
@@ -197,29 +265,57 @@ private final class TitleState: ObservableObject {
 private struct DragArea: NSViewRepresentable {
     let drag: (_ ended: Bool) -> Void
     let doubleClick: () -> Void
+    let systemMenu: () -> Void
 
     final class Catcher: NSView {
         var drag: ((Bool) -> Void)?
         var doubleClick: (() -> Void)?
+        var systemMenu: (() -> Void)?
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func mouseDown(with event: NSEvent) {
             if event.clickCount == 2 { doubleClick?() } else { drag?(false) }   // notes where it started
         }
         override func mouseDragged(with event: NSEvent) { drag?(false) }
         override func mouseUp(with event: NSEvent) { drag?(true) }
+        override func rightMouseDown(with event: NSEvent) { systemMenu?() }
     }
 
     func makeNSView(context: Context) -> Catcher { Catcher() }
     func updateNSView(_ view: Catcher, context: Context) {
         view.drag = drag
         view.doubleClick = doubleClick
+        view.systemMenu = systemMenu
     }
+}
+
+/// Where a window dropped at this point (AppKit coordinates) snaps to, in unit space from the top left:
+/// the top edge fills the screen, a side takes its half, a corner its quarter.
+func dragSnapZone(_ point: CGPoint, screen: CGRect) -> CGRect? {
+    let left = point.x <= screen.minX + 2, right = point.x >= screen.maxX - 3
+    let top = point.y >= screen.maxY - 2
+    if left || right {
+        let x: CGFloat = left ? 0 : 0.5
+        if point.y >= screen.maxY - 100 { return CGRect(x: x, y: 0, width: 0.5, height: 0.5) }
+        if point.y <= screen.minY + 100 { return CGRect(x: x, y: 0.5, width: 0.5, height: 0.5) }
+        return CGRect(x: x, y: 0, width: 0.5, height: 1)
+    }
+    return top ? CGRect(x: 0, y: 0, width: 1, height: 1) : nil
+}
+
+/// Windows' window menu, as on a title bar's right-click: Restore or Maximize (whichever applies), Minimize, Close.
+/// shortcut: no Move or Size (Windows' keyboard move mode) and no Alt+Space; add them if anyone asks.
+func systemMenuEntries(maximized: Bool, minimize: @escaping () -> Void, maximize: @escaping () -> Void, close: @escaping () -> Void) -> [MenuEntry] {
+    (maximized ? [MenuEntry("Restore", action: maximize)] : [])
+        + [MenuEntry("Minimize", action: minimize)]
+        + (maximized ? [] : [MenuEntry("Maximize", action: maximize)])
+        + [.separator, MenuEntry("Close", action: close)]
 }
 
 private struct TitleBar: View {
     @ObservedObject var state: TitleState
     let drag: (_ ended: Bool) -> Void
     let minimize, maximize, close: () -> Void
+    let snapHover: (Bool) -> Void
 
     var body: some View {
         let dark = state.caption.dark
@@ -234,10 +330,13 @@ private struct TitleBar: View {
                 .frame(maxHeight: .infinity)
                 .foregroundStyle((dark ? Color.white : .black).opacity(state.active ? 1 : 0.5))
                 .contentShape(Rectangle())
-                .overlay(DragArea(drag: drag, doubleClick: maximize))
+                .overlay(DragArea(drag: drag, doubleClick: maximize, systemMenu: {
+                    WindowsMenu.shared.show(systemMenuEntries(maximized: state.caption.maximized, minimize: minimize, maximize: maximize, close: close),
+                                            light: !dark)
+                }))
                 CaptionButton(code: 0xE921, label: "Minimize", dark: dark, action: minimize)
                 CaptionButton(code: state.caption.maximized ? 0xE923 : 0xE922, label: state.caption.maximized ? "Restore" : "Maximize",
-                              dark: dark, action: maximize)
+                              dark: dark, hover: snapHover, action: maximize)
                 CaptionButton(code: 0xE8BB, label: "Close", dark: dark, closes: true, action: close)
             }
             .frame(height: titleBarHeight)
@@ -271,6 +370,8 @@ final class TitleBars {
     }
     private var bars: [CGWindowID: Bar] = [:]
     private var restoreFrames: [CGWindowID: CGRect] = [:]
+    private var snapPanel: NSPanel?
+    private var overMaximize: CGWindowID?
     private var timer: Timer?
     private var tick = 0
     private var dragStart: (mouse: NSPoint, origin: CGPoint, panel: NSPoint)?   // dragging our bar
@@ -299,7 +400,7 @@ final class TitleBars {
     init() {
         // Not while the mouse is down: asking every window about itself would hold up the drag.
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            if NSEvent.pressedMouseButtons & 1 == 0, !isSliding { self?.update() }
+            if NSEvent.pressedMouseButtons & 1 == 0, !isSliding, !systemQuiet { self?.update() }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -407,7 +508,7 @@ final class TitleBars {
         let state = TitleState()
         let view = TitleBar(state: state, drag: { [weak self] in self?.drag(id, ended: $0) },
                             minimize: { [weak self] in self?.minimize(id) }, maximize: { [weak self] in self?.toggleMaximize(id) },
-                            close: { [weak self] in self?.close(id) })
+                            close: { [weak self] in self?.close(id) }, snapHover: { [weak self] in self?.snapHover(id, $0) })
         let panel = makePanel(view, frame: NSRect(x: 0, y: 0, width: 300, height: titleBarHeight + titleBarTuck))
         panel.level = .normal
         panel.hasShadow = false
@@ -484,9 +585,21 @@ final class TitleBars {
 
     private func drag(_ id: CGWindowID, ended: Bool) {
         guard !ended, let bar = bars[id] else {
+            var zone: CGRect?
+            let mouse = NSEvent.mouseLocation
+            // Let go against an edge and the window snaps there, as in Windows.
+            if let start = dragStart, hypot(mouse.x - start.mouse.x, mouse.y - start.mouse.y) > 8, let bar = bars[id],
+               let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })?.frame,
+               let hit = dragSnapZone(mouse, screen: screen) {
+                zone = hit
+                if restoreFrames[id] == nil { restoreFrames[id] = CGRect(origin: start.origin, size: bar.frame.size) }
+            }
             dragStart = nil
             // After the last move has landed.
-            return mover.async { DispatchQueue.main.async { self.update() } }
+            return mover.async { DispatchQueue.main.async {
+                self.update()
+                if let zone { self.snap(id, to: zone) }
+            } }
         }
         let mouse = NSEvent.mouseLocation
         let start = dragStart ?? (mouse, bar.frame.origin, bar.panel.frame.origin)
@@ -512,7 +625,7 @@ final class TitleBars {
 
     private func maximizedTarget(for frame: CGRect) -> CGRect? {
         guard let primary = NSScreen.screens.first, let screen = screen(of: frame, primaryHeight: primary.frame.height) else { return nil }
-        let full = maximizedFrame(screen: axRect(screen.frame, primaryHeight: primary.frame.height), topInset: screen.safeAreaInsets.top)
+        let full = maximizedFrame(screen: axRect(screen.frame, primaryHeight: primary.frame.height), topInset: screen.safeAreaInsets.top, bar: barReserve(screen))
         return titleBarRoom(full, top: primary.frame.height - screen.visibleFrame.maxY) ?? full
     }
 
@@ -572,6 +685,50 @@ final class TitleBars {
         let ghost = animateGhost(shot.image, from: shot.rect, to: end, fade: (1, 1), duration: 0.25, curve: (0.1, 0.9, 0.2, 1),
                                  hold: restoring ? 0 : 0.12) { if !restoring { move() } }
         if restoring { DispatchQueue.main.async { if ghost != nil { move() } } }
+    }
+
+    /// Windows 11 opens snap layouts after a moment over Maximize, and keeps them while the mouse is on either.
+    private func snapHover(_ id: CGWindowID, _ over: Bool) {
+        overMaximize = over ? id : overMaximize == id ? nil : overMaximize
+        guard over, snapPanel == nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.overMaximize == id, self.snapPanel == nil, let bar = self.bars[id] else { return }
+            let buttonWidth = captionSize.width / 3
+            let size = CGSize(width: 3 * (92 + 8) + 12, height: 2 * (60 + 8) + 12)
+            let screen = bar.panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+            let x = min(max(bar.panel.frame.maxX - buttonWidth * 1.5 - size.width / 2, screen.minX), screen.maxX - size.width)
+            let top = bar.panel.frame.maxY - titleBarHeight + 4
+            let panel = makePanel(SnapFlyout { [weak self] zone in self?.snap(id, to: zone) },
+                                  frame: NSRect(x: x, y: top - size.height, width: size.width, height: size.height))
+            panel.level = .popUpMenu
+            panel.orderFrontRegardless()
+            self.snapPanel = panel
+            self.closeSnapSoon()
+        }
+    }
+
+    private func closeSnapSoon() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, let panel = self.snapPanel else { return }
+            if self.overMaximize != nil || panel.frame.contains(NSEvent.mouseLocation) { self.closeSnapSoon() } else { self.closeSnap() }
+        }
+    }
+
+    private func closeSnap() {
+        snapPanel?.orderOut(nil)
+        snapPanel = nil
+    }
+
+    private func snap(_ id: CGWindowID, to zone: CGRect) {
+        closeSnap()
+        guard let bar = bars[id], let now = frame(of: bar.window), let full = maximizedTarget(for: now) else { return }
+        // The zone includes our title bar, which sits above the window itself.
+        let area = CGRect(x: full.minX, y: full.minY - titleBarHeight, width: full.width, height: full.height + titleBarHeight)
+        let place = snapFrame(zone, in: area)
+        if restoreFrames[id] == nil { restoreFrames[id] = now }
+        raise(bar.window)
+        set(bar.window, CGRect(x: place.minX, y: place.minY + titleBarHeight, width: place.width, height: place.height - titleBarHeight))
+        update()
     }
 
     private func close(_ id: CGWindowID) {

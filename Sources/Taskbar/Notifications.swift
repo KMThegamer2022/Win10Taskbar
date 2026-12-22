@@ -357,16 +357,13 @@ struct ToastView: View {
         VStack(alignment: .leading, spacing: 12) {
             AppHeader(bundleID: notice.bundleID, dismiss: close)
             Button(action: open) { NoticeText(notice: notice) }
-            Spacer(minLength: 0)
-            Button(action: close) {
-                Text("Dismiss").font(Theme.font(14)).frame(maxWidth: .infinity, minHeight: 32)
-                    .hoverFill(Color.white.opacity(0.08))
-            }
         }
+        // Windows 11: the X in the header row is the only way to dismiss, and the toast is as tall as its text.
         .buttonStyle(.plain)
         .font(Theme.font(12))
         .padding(16)
-        .frame(width: 364, height: 178)
+        .frame(width: 364, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .background(Theme.panel)
         .modifier(Flyout())
     }
@@ -382,11 +379,12 @@ final class Toasts {
     func show(_ notice: Notice) {
         close()
         guard !screenIsLocked, let screen = NSScreen.underMouse?.frame else { return }
-        let rest = NSRect(x: screen.maxX - 364 - 12, y: screen.minY + barHeight + 12, width: 364, height: 180)
         let view = ToastView(notice: notice, open: { [weak self] in
             self?.close()
             if let url = appURL(notice.bundleID) { NSWorkspace.shared.openApplication(at: url, configuration: .init()) }
         }, close: { [weak self] in self?.close() })
+        let height = ceil(NSHostingView(rootView: view.font(Theme.font(12))).fittingSize.height)
+        let rest = NSRect(x: screen.maxX - 364 - 12, y: screen.minY + barHeight + 12, width: 364, height: height)
         let panel = makePanel(view, frame: rest)
         panel.level = .popUpMenu
         slideSurface(panel, rest: rest, screen: screen, from: .right, entering: true, measured: isWindows11)

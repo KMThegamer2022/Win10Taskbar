@@ -2,10 +2,13 @@
 # Builds and installs ~/Applications/Win10Taskbar.app (outside Documents: iCloud xattrs break code signing there).
 set -eu
 cd "$(dirname "$0")"
-swift build -c release
+# One app for both chips: build each, then glue them with lipo.
+# (separate build folders: sharing one gives "not registered" errors)
+for arch in arm64 x86_64; do swift build -c release --triple $arch-apple-macosx14.0 --scratch-path .build/universal-$arch; done
 APP="${APP:-$HOME/Applications/Win10Taskbar.app}"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/Taskbar "$APP/Contents/MacOS/Win10Taskbar"
+lipo -create -output "$APP/Contents/MacOS/Win10Taskbar" \
+    .build/universal-arm64/release/Taskbar .build/universal-x86_64/release/Taskbar
 cp Resources/* "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>

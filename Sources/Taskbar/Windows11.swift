@@ -4,6 +4,12 @@ import SwiftUI
 
 // The Windows 11 (dark) theme: the setting, its wallpaper, the settings window, taskbar and Start menu.
 
+/// How much of a display's bottom edge windows keep clear: none when the bar hides itself or that display has none.
+func barReserve(_ screen: NSScreen) -> CGFloat {
+    let hasBar = Settings.shared.allDisplays || screen == NSScreen.screens.first
+    return hasBar && !Settings.shared.autoHide ? barHeight : 0
+}
+
 /// Read directly so layout code can ask without holding the settings object.
 var isWindows11: Bool { UserDefaults.standard.string(forKey: "theme") == "win11" }
 
@@ -11,12 +17,23 @@ final class Settings: ObservableObject {
     static let shared = Settings()
     @Published var windows11 = isWindows11
     @Published private(set) var startsAtLogin = SMAppService.mainApp.status == .enabled
+    /// Read by the bar to decide how many panels to make, so it is published rather than @AppStorage.
+    /// "Automatically hide the taskbar": the bar waits below the edge, as it does over a full-screen app.
+    @Published var autoHide = UserDefaults.standard.bool(forKey: "taskbarAutoHide") {
+        didSet { UserDefaults.standard.set(autoHide, forKey: "taskbarAutoHide") }
+    }
+    @Published var allDisplays = UserDefaults.standard.object(forKey: "taskbarAllDisplays") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(allDisplays, forKey: "taskbarAllDisplays") }
+    }
 
     func choose(windows11: Bool) {
         guard windows11 != self.windows11 else { return }
         UserDefaults.standard.set(windows11 ? "win11" : "win10", forKey: "theme")   // before publishing: layout reads it
         self.windows11 = windows11
     }
+
+    /// Which page the settings window shows: "personalization" or "taskbar".
+    @Published var page = "taskbar"
 
     func refresh() { startsAtLogin = SMAppService.mainApp.status == .enabled }
 
@@ -137,11 +154,12 @@ final class LockScreen {
 
 /// Rounded, outlined, blurred surface for Windows 11 flyouts and menus; untouched on Windows 10.
 struct Flyout: ViewModifier {
+    var corner: CGFloat = 8   // Microsoft: flyouts and menus 8, tooltips 4
     func body(content: Content) -> some View {
         if isWindows11 {
-            content.clipShape(RoundedRectangle(cornerRadius: 8))
-                .background(Blur(radius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.12)))
+            content.clipShape(RoundedRectangle(cornerRadius: corner))
+                .background(Blur(radius: corner))
+                .overlay(RoundedRectangle(cornerRadius: corner).strokeBorder(Color.white.opacity(0.12)))
         } else {
             content
         }
@@ -189,6 +207,19 @@ struct TaskViewIcon: View {
 
 // MARK: - settings window
 
+/// Find a setting: every setting we have, by the words on it, and the page it is on.
+let settingsIndex: [(title: String, page: String)] = [
+    ("Theme", "personalization"), ("Colors", "colors"), ("Show accent color on Start and taskbar", "colors"),
+    ("Taskbar", "taskbar"), ("Widgets", "taskbar"), ("Task view", "taskbar"), ("Search", "taskbar"),
+    ("Taskbar alignment", "taskbar"), ("Show badges on taskbar apps", "taskbar"), ("Automatically hide the taskbar", "taskbar"),
+    ("Show my taskbar on all displays", "taskbar"), ("Select the far corner of the taskbar to show the desktop", "taskbar"),
+    ("Check for updates", "update"), ("Start the taskbar when you log in", "update"), ("Exit taskbar", "update")]
+
+func settingsMatches(_ query: String) -> [(title: String, page: String)] {
+    let words = query.lowercased().split(separator: " ")
+    return settingsIndex.filter { entry in words.allSatisfy { entry.title.lowercased().contains($0) } }
+}
+
 final class SettingsWindow {
     static let shared = SettingsWindow()
     private var window: ExplorerWindow?   // reused: a borderless window that may take the keyboard
@@ -196,7 +227,7 @@ final class SettingsWindow {
     func show() {
         Settings.shared.refresh()
         if window == nil {
-            let window = ExplorerWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 460), styleMask: [.borderless], backing: .buffered, defer: false)
+            let window = ExplorerWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 520), styleMask: [.borderless], backing: .buffered, defer: false)
             window.title = "Taskbar settings"
             window.isReleasedWhenClosed = false
             window.isMovableByWindowBackground = true
@@ -212,47 +243,81 @@ final class SettingsWindow {
     }
 }
 
-private struct SettingsView: View {
+struct SettingsView: View {
     @ObservedObject var settings: Settings
     let close: () -> Void
+
+    @State private var query = ""
+
+    /// Windows 11's left pane: who you are, Find a setting, then the categories. Only ones we have pages for.
+    private static let categories: [(page: String, title: String, glyph: Int, fallback: String)] = [
+        ("personalization", "Personalization", 0xE771, "paintbrush"),
+        ("update", "Updates", 0xE895, "arrow.triangle.2.circlepath")]
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Settings").font(Theme.font(13)).padding(.bottom, 12)
-                HStack(spacing: 10) {
-                    Glyph(code: 0xE771, fallback: "paintbrush")
-                    Text("Personalization")
-                    Spacer()
+                Text("Settings").font(Theme.font(12)).padding(.bottom, 10)
+                HStack(spacing: 12) {
+                    Glyph(code: 0xE77B, fallback: "person", size: 26)
+                        .frame(width: 60, height: 60).background(Color(white: 0.85), in: Circle()).foregroundStyle(.black)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(NSFullUserName()).font(Theme.font(14)).lineLimit(1)
+                        Text("Local Account").font(Theme.font(12)).foregroundStyle(Color(white: 0.7))
+                    }
                 }
-                .padding(.horizontal, 10).frame(height: 34)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                .padding(.bottom, 12)
+                HStack {
+                    TextField("Find a setting", text: $query).textFieldStyle(.plain)
+                    Glyph(code: 0xE721, fallback: "magnifyingglass", size: 12).foregroundStyle(Color(white: 0.7))
+                }
+                .padding(.horizontal, 10).frame(height: 32)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.3)).frame(height: 1).padding(.horizontal, 1) }
+                .padding(.bottom, 8)
+                if query.isEmpty {
+                    ForEach(Self.categories, id: \.page) { item in
+                        navItem(item.title, glyph: item.glyph, fallback: item.fallback, selected: category == item.page) { settings.page = item.page }
+                    }
+                } else {
+                    let found = settingsMatches(query)
+                    if found.isEmpty { Text("No results").foregroundStyle(Color(white: 0.7)).padding(10) }
+                    ForEach(found, id: \.title) { hit in
+                        navItem(hit.title, selected: false) { settings.page = hit.page; query = "" }
+                    }
+                }
                 Spacer()
+                Toggle(isOn: Binding(get: { settings.startsAtLogin }, set: settings.setStartAtLogin)) {
+                    HStack(spacing: 14) { Glyph(code: 0xE7E8, fallback: "power"); Text("Start at login"); Spacer() }
+                }
+                .toggleStyle(.switch).padding(.horizontal, 12).frame(height: 36)
+                navItem("Quit taskbar", glyph: 0xE7E8, fallback: "power", selected: false) { NSApp.terminate(nil) }
             }
-            .padding(14).frame(width: 200)
+            .padding(14).frame(width: 260)
 
             ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    Text("Personalization").font(Theme.font(26))
+                HStack(spacing: 10) {
+                    // The breadcrumb: Personalization > Taskbar, the parent a link back.
+                    if let sub = Self.subpages[settings.page] {
+                        Button { settings.page = "personalization" } label: { Text("Personalization").foregroundStyle(Color(white: 0.75)) }
+                        Glyph(code: 0xE76C, fallback: "chevron.right", size: 14).foregroundStyle(Color(white: 0.75))
+                        Text(sub)
+                    } else {
+                        Text(Self.categories.first { $0.page == settings.page }?.title ?? "Personalization")
+                    }
                     Spacer()
                     Button(action: close) { Glyph(code: 0xE8BB, fallback: "xmark", size: 11).frame(width: 36, height: 28).contentShape(Rectangle()) }
                         .keyboardShortcut(.cancelAction)
                         .accessibilityLabel("Close settings")
                 }
-                Text("Theme").font(Theme.font(14))
-                HStack(spacing: 16) {
-                    card("Windows 10", chosen: !settings.windows11, windows11: false)
-                    card("Windows 11 (dark)", chosen: settings.windows11, windows11: true)
+                .font(Theme.font(26))
+                switch settings.page {
+                case "taskbar": taskbarPage
+                case "colors": colorsPage
+                case "update": updatePage
+                default: personalizationPage
                 }
-                Toggle(isOn: Binding(get: { settings.startsAtLogin }, set: settings.setStartAtLogin)) {
-                    Text("Start the taskbar when you log in").frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .toggleStyle(.switch)
-                .padding(14)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
-                Divider()
-                if !peopleTBCharacterIDs.isEmpty { PeopleTBSettingsSection() }
                 Spacer()
             }
             }
@@ -268,6 +333,113 @@ private struct SettingsView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.14)))
+    }
+
+    private static let subpages = ["taskbar": "Taskbar", "colors": "Colors"]
+    /// The left-pane category a page belongs to.
+    private var category: String { Self.subpages[settings.page] != nil ? "personalization" : settings.page }
+
+    /// A left-pane entry; the chosen one gets a faint fill and the accent pill at its left edge.
+    private func navItem(_ title: String, glyph: Int? = nil, fallback: String = "", selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                if let glyph { Glyph(code: glyph, fallback: fallback) }
+                Text(title).lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 12).frame(height: 36)
+            .background(Color.white.opacity(selected ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 4))
+            .overlay(alignment: .leading) {
+                if selected { Capsule().fill(Theme.underline).frame(width: 3, height: 16) }
+            }
+            .hoverFill()
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var colorsPage: some View {
+        row("Show accent color on Start and taskbar", "Uses your Mac's accent color") {
+            Toggle("", isOn: Binding(get: { UserDefaults.standard.bool(forKey: "accentOnStartTaskbar") },
+                                     set: { UserDefaults.standard.set($0, forKey: "accentOnStartTaskbar"); settings.objectWillChange.send() }))
+                .toggleStyle(.switch).labelsHidden()
+        }
+    }
+
+    private var updatePage: some View {
+        VStack(spacing: 2) {
+        row("Check for updates", "Looks for a newer version of the taskbar") {
+            Button("Check for updates") { Updater.check(asked: true) }.buttonStyle(.bordered)
+        }
+        row("Start the taskbar when you log in") { Toggle("", isOn: Binding(get: { settings.startsAtLogin }, set: settings.setStartAtLogin)).toggleStyle(.switch).labelsHidden() }
+        row("Exit taskbar") {
+            Button("Exit taskbar") { NSApp.terminate(nil) }.buttonStyle(.bordered)
+        }
+        }
+    }
+
+    @ViewBuilder private var personalizationPage: some View {
+        Text("Theme").font(Theme.font(14))
+        HStack(spacing: 16) {
+            card("Windows 10", chosen: !settings.windows11, windows11: false)
+            card("Windows 11 (dark)", chosen: settings.windows11, windows11: true)
+        }
+        VStack(spacing: 2) {
+            Button { settings.page = "colors" } label: {
+                row("Colors", "Accent color on Start and taskbar") { Glyph(code: 0xE76C, fallback: "chevron.right", size: 12) }
+            }
+            Button { settings.page = "taskbar" } label: {
+                row("Taskbar", "Taskbar items, taskbar behaviors") { Glyph(code: 0xE76C, fallback: "chevron.right", size: 12) }
+            }
+        }
+        Divider()
+        if !peopleTBCharacterIDs.isEmpty { PeopleTBSettingsSection() }
+    }
+
+    /// Windows 11's Personalization > Taskbar, keeping only what a Mac taskbar can do:
+    /// no flashing (macOS doesn't tell us), and no Copilot or "Share any window".
+    @ViewBuilder private var taskbarPage: some View {
+        Text("Taskbar items").font(Theme.font(14))
+        VStack(spacing: 2) {
+            row("Widgets") { toggle("taskbarWidgets") }
+            row("Task view") { toggle("taskbarTaskView") }
+            row("Search") {
+                Picker("", selection: $search) { ForEach(TaskbarSearch.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) } }
+                    .labelsHidden().fixedSize().buttonStyle(.bordered)
+            }
+        }
+        Text("Taskbar behaviors").font(Theme.font(14))
+        VStack(spacing: 2) {
+            row("Taskbar alignment") {
+                Picker("", selection: $alignment) { Text("Left").tag("left"); Text("Center").tag("center") }.labelsHidden().fixedSize().buttonStyle(.bordered)
+            }
+            row("Show badges on taskbar apps") { toggle("taskbarBadges") }
+            row("Automatically hide the taskbar") { Toggle("", isOn: $settings.autoHide).toggleStyle(.switch).labelsHidden() }
+            row("Show my taskbar on all displays") { Toggle("", isOn: $settings.allDisplays).toggleStyle(.switch).labelsHidden() }
+            row("Select the far corner of the taskbar to show the desktop") { toggle("taskbarShowDesktop") }
+        }
+    }
+    @AppStorage("taskbarSearch") private var search = TaskbarSearch.box.rawValue
+    @AppStorage("taskbarAlignment") private var alignment = "center"
+
+    private func toggle(_ key: String) -> some View {
+        Toggle("", isOn: Binding(get: { UserDefaults.standard.object(forKey: key) as? Bool ?? true },
+                                 set: { UserDefaults.standard.set($0, forKey: key); settings.objectWillChange.send() }))
+            .toggleStyle(.switch).labelsHidden()
+    }
+
+    /// A Windows 11 settings card: title (and grey description) left, control right.
+    private func row<Control: View>(_ title: String, _ detail: String? = nil, @ViewBuilder control: () -> Control) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let detail { Text(detail).font(Theme.font(12)).foregroundStyle(Color(white: 0.7)) }
+            }
+            Spacer()
+            control()
+        }
+        .padding(.horizontal, 16).frame(minHeight: 60)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 4))
+        .contentShape(Rectangle())
     }
 
     private func card(_ title: String, chosen: Bool, windows11: Bool) -> some View {
@@ -291,42 +463,86 @@ private struct SettingsView: View {
 
 // MARK: - taskbar
 
+/// Windows 11's Search choices, in its menu's order and wording.
+enum TaskbarSearch: String, CaseIterable {
+    case hidden, icon, label, box
+    var title: String {
+        switch self {
+        case .hidden: "Hide"
+        case .icon: "Search icon only"
+        case .label: "Search icon and label"
+        case .box: "Search box"
+        }
+    }
+}
+
 /// Start, search, Task View and apps centred together; the tray stays at the right.
 struct Windows11Bar: View {
     let bar: Bar
     @ObservedObject var model: AppModel
     @ObservedObject var popup: Popup
 
+    @AppStorage("taskbarSearch") private var search = TaskbarSearch.box.rawValue
+    @AppStorage("taskbarTaskView") private var showTaskView = true
+    @AppStorage("taskbarWidgets") private var showWidgets = true
+    @AppStorage("taskbarAlignment") private var alignment = "center"
+
     var body: some View {
         // shortcut: with very many apps the centred group can run under the tray; add overflow if it happens.
-        ZStack {
-            HStack(spacing: 4) {
-                square("Start", lit: popup.id == "start", action: bar.toggleStart) { Windows11Logo(size: 23) }
+        if alignment == "left" {
+            // Left-aligned, Windows moves the weather over beside the tray.
+            HStack(spacing: 0) {
+                apps.padding(.leading, 12)
+                Spacer()
+                if showWidgets { WeatherButton() }
+                TrayView(bar: bar, tray: bar.tray)
+            }
+        } else {
+            ZStack {
+                apps
+                HStack(spacing: 0) {
+                    if showWidgets { WeatherButton() }
+                    Spacer()
+                    TrayView(bar: bar, tray: bar.tray)
+                }
+            }
+        }
+    }
+
+    private var apps: some View {
+        HStack(spacing: 4) {
+            square("Start", lit: popup.id == "start", action: bar.toggleStart) { Windows11Logo(size: 23) }
+                .winMenu { bar.startButtonEntries() }
+            switch TaskbarSearch(rawValue: search) ?? .box {
+            case .box, .label:
+                let box = search == TaskbarSearch.box.rawValue
                 Button(action: bar.toggleStart) {
                     HStack(spacing: 8) {
                         Glyph(code: 0xE721, fallback: "magnifyingglass", size: 16).frame(width: 16)
                         Text("Search").font(Theme.font(14)).offset(x: 1, y: -1)   // Segoe sits low on macOS
-                        Spacer(minLength: 0)
+                        if box { Spacer(minLength: 0) }
                     }
                     .padding(.horizontal, 12)
                     .foregroundStyle(Color(white: 0.8))
-                    .frame(width: 220, height: 32)
+                    .frame(width: box ? 220 : nil, height: 32)
                     .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
                     .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.08)))
                 }
-                square("Task view") {
+                .accessibilityLabel("Search")
+            case .icon:
+                square("Search", action: bar.toggleStart) { Glyph(code: 0xE721, fallback: "magnifyingglass", size: 18) }
+            case .hidden:
+                EmptyView()
+            }
+            if showTaskView {
+                square("Task view", lit: TaskView.shared?.isOpen == true) {
                     bar.popup.close()
-                    NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mission Control.app"))
+                    TaskView.shared?.toggle()
                 } label: { TaskViewIcon() }
-                ForEach(model.items) { AppButton(bar: bar, model: model, item: $0) }
             }
-            .fixedSize()
-            HStack(spacing: 0) {
-                WeatherButton()
-                Spacer()
-                TrayView(bar: bar, tray: bar.tray)
-            }
+            ForEach(model.items) { AppButton(bar: bar, model: model, item: $0) }
         }
+        .fixedSize()
     }
 
     private func square<Label: View>(_ title: String, lit: Bool = false, action: @escaping () -> Void, @ViewBuilder label: () -> Label) -> some View {
@@ -414,6 +630,8 @@ struct Windows11Start: View {
     let bar: Bar
     @ObservedObject var start: StartModel
     @State private var allRecent = false
+    @State private var allPins = false
+    @AppStorage("accentOnStartTaskbar") private var accentSurfaces = false
     @AppStorage("startView") private var layout = "Category"
     @State private var categories: [(name: String, apps: [InstalledApp])] = []
     @State private var openCategory: String?
@@ -444,9 +662,11 @@ struct Windows11Start: View {
             if !start.query.isEmpty { results } else {
             ScrollView {
                 LazyVStack(spacing: 0) {
-                        heading("Pinned", button: nil) {}.padding(.top, 28)
+                        // Windows 11 (25H2) shows two rows of pins, and Show all for the rest, as Recommended does.
+                        heading("Pinned", button: pins.count > 16 ? (allPins ? "‹  Show less" : "Show all  ›") : nil) { allPins.toggle() }
+                            .padding(.top, 28)
                         LazyVGrid(columns: Self.columns, spacing: 0) {
-                            ForEach(pins, id: \.self) { tile(InstalledApp(url: URL(fileURLWithPath: $0))) }
+                            ForEach(allPins ? pins : Array(pins.prefix(16)), id: \.self) { tile(InstalledApp(url: URL(fileURLWithPath: $0))) }
                         }
                         heading("Recommended", button: recent.count > 6 ? (allRecent ? "‹  Show less" : "Show all  ›") : nil) { allRecent.toggle() }
                             .padding(.top, 35)
@@ -473,7 +693,7 @@ struct Windows11Start: View {
             loadRecent()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.panel)
+        .background(accentSurfaces ? Theme.accentSurface : Theme.panel)
     }
 
     /// Windows search: the best match and other apps on the left, what Enter will open on the right.
@@ -622,7 +842,7 @@ struct Windows11Start: View {
 
     private func open(_ url: URL) {
         bar.popup.close()
-        if url.lastPathComponent == "Finder.app" { Explorer.shared.show() } else { NSWorkspace.shared.open(url) }
+        if url.lastPathComponent == "Finder.app" { bar.openFileExplorer() } else { NSWorkspace.shared.open(url) }
     }
 
     private func tile(_ app: InstalledApp) -> some View {
@@ -673,7 +893,7 @@ struct Windows11Start: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            Button { open(URL(fileURLWithPath: "/System/Library/PreferencePanes/Accounts.prefPane")) } label: {
+            Button { WindowsMenu.shared.show(accountEntries(), light: false) } label: {
                 HStack(spacing: 14) {
                     Glyph(code: 0xE77B, fallback: "person", size: 15)
                         .frame(width: 30, height: 30).background(Color(white: 0.85), in: Circle()).foregroundStyle(.black)

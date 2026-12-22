@@ -210,7 +210,8 @@ final class TrayModel: ObservableObject {
     }
 
     func setVolume(_ value: Float) {
-        if value > 0 && isMuted() { setMuted(false) }
+        // Some outputs stay faintly audible at the lowest level, so 0 also mutes, as on Windows.
+        if (value > 0) == isMuted() { setMuted(value <= 0) }
         volume = value
         writeVolume(value)
     }
@@ -270,6 +271,7 @@ struct TrayView: View {
     @ObservedObject var tray: TrayModel
     @State private var chevronMid: CGFloat = 0
     @State private var trayWidth: CGFloat = 0
+    @AppStorage("taskbarShowDesktop") private var showDesktopCorner = true
 
     var body: some View {
         HStack(spacing: 0) {
@@ -322,12 +324,20 @@ struct TrayView: View {
                 .animation(.easeOut(duration: 0.25), value: tray.doNotDisturb)
                 .padding(.leading, isWindows11 ? 12 : 6).padding(.trailing, isWindows11 ? 8 : 6).frame(height: barHeight).trayFill()
             }
+            // Windows names the day in the clock's tooltip.
+            .winHelp(tray.now.formatted(.dateTime.weekday(.wide).month(.wide).day().year()))
+            .winMenu {
+                [MenuEntry("Adjust date and time") {
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Date-Time-Settings.extension")!)
+                }]
+            }
             // Windows 11 has no separate action center button.
             if !isWindows11 { icon(0xE7E7, "message", "Notifications", action: showNotifications) }
             Button(action: tray.toggleDesktop) {
                 HStack(spacing: 0) { Color.white.opacity(isWindows11 ? 0 : 0.25).frame(width: 1); Color.clear.frame(width: 6) }
                     .frame(height: barHeight).hoverFill()
             }
+            .disabled(!showDesktopCorner)
             .padding(.leading, 4)
             .accessibilityLabel("Show desktop")
         }
@@ -351,6 +361,8 @@ struct TrayView: View {
              tray.volume == 0 ? "speaker.slash" : "speaker.wave.2", "Volume \(Int((tray.volume * 100).rounded()))%") {
             if isWindows11 { showQuickSettings() } else { flyout("volume", CGSize(width: 320, height: 60)) { VolumeFlyout(tray: tray) } }
         }
+        // As in Windows 11, the wheel over the speaker turns it up and down.
+        .overlay(ScrollCatcher { tray.setVolume(wheelVolume(tray.volume, delta: $0)) })
     }
 
     @ViewBuilder private var batteryButton: some View {
@@ -680,7 +692,7 @@ struct QuickSettings: View {
                 .accessibilityLabel("Show Wi-Fi networks")
             }
             .foregroundStyle(wifi.power ? Color.black : Color.white)
-            .background(wifi.power ? Theme.underline : Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
+            .background(wifi.power ? Theme.underline : Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
             Text(wifi.current ?? "Wi-Fi").font(Theme.font(12)).lineLimit(1).frame(height: 16)
         }
     }
@@ -966,4 +978,29 @@ extension Bar {
             OverflowGrid(bar: self, tray: tray, columns: columns)
         }
     }
+}
+
+/// Windows moves volume 2% for each notch of the wheel.
+func wheelVolume(_ volume: Float, delta: CGFloat) -> Float {
+    max(0, min(1, volume + (delta > 0 ? 0.02 : delta < 0 ? -0.02 : 0)))
+}
+
+/// Hears only the wheel, so clicks go through to what is underneath.
+struct ScrollCatcher: NSViewRepresentable {
+    let action: (CGFloat) -> Void
+    final class Catcher: NSView {
+        var action: ((CGFloat) -> Void)?
+        private var travel: CGFloat = 0
+        override func hitTest(_ point: NSPoint) -> NSView? { NSApp.currentEvent?.type == .scrollWheel ? super.hitTest(point) : nil }
+        override func scrollWheel(with event: NSEvent) {
+            // A wheel notch is one step; a trackpad sends many small moves, so those add up to a step first.
+            guard event.hasPreciseScrollingDeltas else { action?(event.scrollingDeltaY); return }
+            travel += event.scrollingDeltaY
+            guard abs(travel) >= 12 else { return }
+            action?(travel)
+            travel = 0
+        }
+    }
+    func makeNSView(context: Context) -> Catcher { Catcher() }
+    func updateNSView(_ view: Catcher, context: Context) { view.action = action }
 }

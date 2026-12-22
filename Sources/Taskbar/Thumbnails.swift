@@ -75,6 +75,7 @@ struct PreviewStrip: View {
         .hoverFill()
         .onHover { hovered = $0 ? window.id : hovered == window.id ? nil : hovered }
         .onTapGesture { bar.popup.close(); model.focus(window, of: item) }
+        .overlay(MiddleClick { model.close(window) })   // Windows closes a preview with the middle button
         .accessibilityAddTraits(.isButton)
         .buttonStyle(.plain)
     }

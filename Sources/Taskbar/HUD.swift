@@ -178,7 +178,7 @@ final class HUD {
                     muted.toggle()
                 } else {
                     next = stepped(value, up: press.key == .volumeUp, fine: fine)
-                    muted = false
+                    muted = next <= 0
                     writeVolume(next)
                 }
                 setMuted(muted)

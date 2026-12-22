@@ -198,27 +198,111 @@ final class DesktopArranger {
             try? FileManager.default.createDirectory(at: backupURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             guard (try? JSONEncoder().encode(now).write(to: backupURL, options: .atomic)) != nil else { return }
         }
-        // Recycle Bin, then folders, then files, by name.
-        let sorted = now.positions.keys.sorted { a, b in
-            let (aBin, bBin) = (a.hasSuffix("/Recycle Bin.app/"), b.hasSuffix("/Recycle Bin.app/"))
-            if aBin != bBin { return aBin }
-            let (aFolder, bFolder) = (a.hasSuffix("/"), b.hasSuffix("/"))
-            return aFolder != bFolder ? aFolder : a.localizedStandardCompare(b) == .orderedAscending
+        // Recycle Bin, then folders, then files, in the desktop menu's Sort by order (name unless chosen).
+        let entries = now.positions.keys.map { path in
+            let url = URL(fileURLWithPath: path)
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .localizedTypeDescriptionKey])
+            return FileEntry(url: url, name: url.lastPathComponent, modified: values?.contentModificationDate,
+                             type: values?.localizedTypeDescription ?? "", size: values?.fileSize, isFolder: path.hasSuffix("/"))
         }
+        let byKey = Files.sorted(entries, by: Self.sortKey, ascending: Self.sortKey == .name)
+        let sorted = byKey.filter { $0.url.path.hasSuffix("/Recycle Bin.app") } + byKey.filter { !$0.url.path.hasSuffix("/Recycle Bin.app") }
         let height = screen.frame.height - barHeight - screen.safeAreaInsets.top
-        let positions = sorted.enumerated().map { index, path in
-            // Windows 11 packs its columns closer than Windows 10 as laid out here.
-            let slot = windowsSlot(index, height: height, cell: isWindows11 ? CGSize(width: 100, height: 96) : CGSize(width: 108, height: 108))
-            return (path, Int(slot.x), Int(slot.y))
+        let size = Self.iconSize
+        let positions = sorted.enumerated().map { index, entry in
+            // Windows 11 packs its columns closer than Windows 10 as laid out here; cells grow with the icons.
+            let pad: CGSize = isWindows11 ? CGSize(width: 52, height: 48) : CGSize(width: 60, height: 60)
+            let slot = windowsSlot(index, height: height, cell: CGSize(width: CGFloat(size) + pad.width, height: CGFloat(size) + pad.height))
+            return (entry.url.path + (entry.isFolder ? "/" : ""), Int(slot.x), Int(slot.y))
         }
         _ = run("""
             set o to icon view options of window of desktop
             set arrangement of o to not arranged
-            set icon size of o to 48
+            set icon size of o to \(size)
             set text size of o to 11
             \(place(positions))
             """)
-        redraw(at: 48)
+        redraw(at: size)
+    }
+
+    /// View: Large, Medium (Windows' default) or Small icons.
+    static var iconSize: Int { UserDefaults.standard.object(forKey: "desktopIconSize") as? Int ?? 48 }
+    static var sortKey: SortKey {
+        switch UserDefaults.standard.string(forKey: "desktopSort") {
+        case "size": .size
+        case "type": .type
+        case "modified": .modified
+        default: .name
+        }
+    }
+
+    // MARK: desktop right-click
+
+    private var tap: CFMachPort?
+    private var swallowingUp = false
+
+    /// Right-clicks on empty desktop get Windows 11's desktop menu; on an icon, Finder's own menu stays.
+    private func startMenuTap() {
+        guard tap == nil else { return }
+        let callback: CGEventTapCallBack = { _, type, event, info in
+            let me = Unmanaged<DesktopArranger>.fromOpaque(info!).takeUnretainedValue()
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                if let tap = me.tap { CGEvent.tapEnable(tap: tap, enable: true) }
+                return Unmanaged.passUnretained(event)
+            }
+            if type == .rightMouseUp, me.swallowingUp { me.swallowingUp = false; return nil }
+            guard type == .rightMouseDown, me.timer?.isValid == true, !systemQuiet, me.onEmptyDesktop(event.location) else { return Unmanaged.passUnretained(event) }
+            me.swallowingUp = true
+            DispatchQueue.main.async { me.showMenu() }
+            return nil
+        }
+        let mask = (1 << CGEventType.rightMouseDown.rawValue) | (1 << CGEventType.rightMouseUp.rawValue)
+        tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                eventsOfInterest: CGEventMask(mask), callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque())
+        if let tap { CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes) }
+    }
+
+    /// The front window at this point (top-left coordinates) is Finder's desktop, and no icon is under it.
+    private func onEmptyDesktop(_ point: CGPoint) -> Bool {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let front = windows.first { info in
+            guard let bounds = info[kCGWindowBounds as String] as? [String: CGFloat], (info[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return false }
+            return CGRect(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0, width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0).contains(point)
+        }
+        guard let front, front[kCGWindowOwnerName as String] as? String == "Finder",
+              front[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.desktopIconWindow)) else { return false }
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success, let hit else { return false }
+        var role: CFTypeRef?
+        AXUIElementCopyAttributeValue(hit, kAXRoleAttribute as CFString, &role)
+        return ["AXScrollArea", "AXGroup"].contains(role as? String ?? "")
+    }
+
+    private func showMenu() {
+        let desktop = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop", isDirectory: true)
+        let size = Self.iconSize, sort = UserDefaults.standard.string(forKey: "desktopSort") ?? "name"
+        let setSize = { (value: Int) in UserDefaults.standard.set(value, forKey: "desktopIconSize"); self.arrange() }
+        let setSort = { (value: String) in UserDefaults.standard.set(value, forKey: "desktopSort"); self.arrange() }
+        let make = { (folder: Bool) in
+            let model = ExplorerModel()
+            model.go(desktop)
+            if folder { model.newFolder() } else { model.newTextDocument() }
+        }
+        // shortcut: Windows nests View, Sort by and New in submenus; ours have none, so they sit inline between lines.
+        WindowsMenu.shared.show([
+            MenuEntry("Large icons", checked: size == 96) { setSize(96) },
+            MenuEntry("Medium icons", checked: size == 48) { setSize(48) },
+            MenuEntry("Small icons", checked: size == 32) { setSize(32) }, .separator,
+            MenuEntry("Sort by Name", checked: sort == "name") { setSort("name") },
+            MenuEntry("Sort by Size", checked: sort == "size") { setSort("size") },
+            MenuEntry("Sort by Item type", checked: sort == "type") { setSort("type") },
+            MenuEntry("Sort by Date modified", checked: sort == "modified") { setSort("modified") }, .separator,
+            MenuEntry("Refresh") { self.arrange() }, .separator,
+            MenuEntry("New folder") { make(true) },
+            MenuEntry("New text document") { make(false) }, .separator,
+            MenuEntry("Display settings") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Displays-Settings.extension")!) },
+            MenuEntry("Personalize") { Settings.shared.page = "personalization"; SettingsWindow.shared.show() },
+        ], light: !isWindows11)
     }
 
     /// The size Finder is really drawing the first desktop icon at, which can lag behind its setting.
@@ -272,6 +356,7 @@ final class DesktopArranger {
     func start() {
         seen = desktopNames()
         arrange()
+        startMenuTap()
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             guard let self, !isSliding else { return }
             let names = desktopNames()

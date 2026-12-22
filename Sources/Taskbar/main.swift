@@ -73,6 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bar = Bar()
         PeopleTBOverlay.shared.start()
         hud = HUD(tray: bar!.tray)
+        _ = AltTab(model: bar!.model)   // keeps itself in AltTab.shared
+        _ = TaskView(model: bar!.model)  // likewise TaskView.shared
         if isWindows11 { Weather.shared.start() }
         _ = NowPlaying.shared   // listening from the start, so quick settings knows what is playing
         if isWindows11 { LocationAccess.shared.request() }   // for Wi-Fi names; asks only once
@@ -117,7 +119,10 @@ func selfTest() {
         print("ok: \(name)")
     }
 
-    let test = DockControl(domain: "local.win10taskbar.selftest",
+    let discordIDs = ["/Applications/Discord.app": "d"]
+check(appPath("/Users/a/app-2/Discord.app", id: "d", pins: [], idAt: { discordIDs[$0] }) == "/Applications/Discord.app", "self-updated app uses one button")
+check(appPath("/tmp/Other.app", id: "o", pins: [], idAt: { discordIDs[$0] }) == "/tmp/Other.app", "other apps keep their path")
+let test = DockControl(domain: "local.win10taskbar.selftest",
                            backupURL: FileManager.default.temporaryDirectory.appendingPathComponent("win10-selftest.json"))
     try? FileManager.default.removeItem(at: test.backupURL)
     let original = DockBackup(orientation: "right", autohide: false, autohideDelay: nil)
@@ -288,6 +293,8 @@ func selfTest() {
     check(focusTarget(front: 2, windows: [ghost, word], regular: [2]) == nil, "normal app keeps focus")
 
     check(maximizedFrame(screen: screen, topInset: 38) == CGRect(x: 0, y: 38, width: 1000, height: 722), "maximize stops above the bar")
+    check(maximizedFrame(screen: screen, topInset: 38, bar: 0) == CGRect(x: 0, y: 38, width: 1000, height: 762)
+          && clamped(CGRect(x: 0, y: 740, width: 500, height: 50), screen: screen, bar: 0) == nil, "auto-hidden bar gives windows the space back")
 
     let dot = CGContext(data: nil, width: 5, height: 5, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -318,6 +325,19 @@ func selfTest() {
     browser.go(explore.appendingPathComponent("zeta"))
     browser.goBack()
     check(browser.folder == explore && browser.forward.count == 1, "back and forward")
+    let copied = (try? Files.transfer([explore.appendingPathComponent("b.txt")], into: explore, move: false))?.first
+    check(copied?.lastPathComponent == "b - Copy.txt" && (try? String(contentsOf: explore.appendingPathComponent("b.txt"), encoding: .utf8)) == "two", "paste never overwrites")
+    check((try? Files.transfer([explore], into: explore.appendingPathComponent("zeta"), move: true)) == nil, "folder can't go inside itself")
+    check(Files.sizeLabel(1_234_567) == "1,206 KB" && Files.sizeLabel(0) == "0 KB", "size label")
+    check((try? Files.zip([explore.appendingPathComponent("b.txt")], in: explore))?.lastPathComponent == "b.zip", "zip")
+    let zipped = try? Files.zip([explore.appendingPathComponent("b.txt")], in: explore)
+    let unpacked = explore.appendingPathComponent("unpacked")
+    check(zipped != nil && (try? Files.extract(zipped!, to: unpacked)) != nil
+          && (try? String(contentsOf: unpacked.appendingPathComponent("b.txt"), encoding: .utf8)) == "two", "extract")
+    try? Data("keep".utf8).write(to: unpacked.appendingPathComponent("b.txt"))
+    check(zipped != nil && (try? Files.extract(zipped!, to: unpacked)) != nil
+          && (try? String(contentsOf: unpacked.appendingPathComponent("b.txt"), encoding: .utf8)) == "keep", "extract never overwrites")
+    check(Files.archiveBase(URL(fileURLWithPath: "/x/src.tar.gz")) == "src" && Files.archiveBase(URL(fileURLWithPath: "/x/a.b.zip")) == "a.b", "archive name")
     try? files.removeItem(at: explore)
 
     let monitorArea = CGRect(x: 0, y: 0, width: 1000, height: 800), menuSize = CGSize(width: 200, height: 100)
@@ -325,6 +345,62 @@ func selfTest() {
     check(menuOrigin(at: CGPoint(x: 50, y: 500), size: menuSize, screen: monitorArea) == CGPoint(x: 50, y: 400), "menu opens below the pointer")
     check(menuStep([true, false, true], from: 0, by: 1) == 2 && menuStep([true, false, true], from: 0, by: -1) == 2
           && menuStep([false, true], from: nil, by: 1) == 1, "menu arrow keys skip separators")
+    do {
+        var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(identifier: "UTC")!
+        let now = Date(timeIntervalSince1970: 1_765_454_400)   // Thursday 11 Dec 2025, 12:00 UTC
+        func file(_ name: String, size: Int? = 100, daysAgo: Double = 0) -> FileEntry {
+            FileEntry(url: URL(fileURLWithPath: "/tmp/" + name), name: name, modified: now.addingTimeInterval(-daysAgo * 86400), type: "Text", size: size, isFolder: false)
+        }
+        check(groupLabel(file("apple"), by: .name) == "A - H" && groupLabel(file("Zed"), by: .name) == "Q - Z"
+              && groupLabel(file("7up"), by: .name) == "0 - 9" && groupLabel(file("_x"), by: .name) == "Other", "group by name ranges")
+        check(groupLabel(file("a", size: 0), by: .size) == "Empty" && groupLabel(file("a", size: 20_000), by: .size) == "Small"
+              && groupLabel(file("a", size: 5_000_000_000), by: .size) == "Gigantic", "group by size buckets")
+        check(groupLabel(file("a"), by: .modified, now: now, calendar: utc) == "Today"
+              && groupLabel(file("a", daysAgo: 1), by: .modified, now: now, calendar: utc) == "Yesterday"
+              && groupLabel(file("a", daysAgo: 400), by: .modified, now: now, calendar: utc) == "A long time ago", "group by date")
+        let grouped = groupRows([file("b"), file("zz"), file("c")], by: .name)
+        check(grouped.map(\.label) == ["A - H", "Q - Z"] && grouped[0].rows.count == 2 && groupRows([file("b")], by: nil).count == 1, "rows grouped in first-seen order")
+    }
+    check(snapFrame(snapLayouts[0][1], in: CGRect(x: 0, y: 38, width: 1000, height: 762)) == CGRect(x: 500, y: 38, width: 500, height: 762)
+          && snapFrame(snapLayouts[4][3], in: CGRect(x: 0, y: 0, width: 1000, height: 800)) == CGRect(x: 500, y: 400, width: 500, height: 400),
+          "snap zones fill the screen area")
+    let tileSize = CGSize(width: 84, height: 52)
+    check(settingsMatches("hide task").map(\.page) == ["taskbar"] && settingsMatches("accent").first?.page == "colors"
+          && settingsMatches("zzz").isEmpty && settingsMatches("update").map(\.title) == ["Check for updates"],
+          "find a setting matches every word and goes to its page")
+    check(wheelVolume(0.5, delta: 3) == 0.52 && wheelVolume(0.01, delta: -1) == 0 && wheelVolume(1, delta: 1) == 1 && wheelVolume(0.3, delta: 0) == 0.3,
+          "the wheel over the speaker moves volume 2% a notch")
+    let snapScreen = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    check(dragSnapZone(CGPoint(x: 500, y: 799), screen: snapScreen) == CGRect(x: 0, y: 0, width: 1, height: 1)
+          && dragSnapZone(CGPoint(x: 0, y: 400), screen: snapScreen) == CGRect(x: 0, y: 0, width: 0.5, height: 1)
+          && dragSnapZone(CGPoint(x: 999, y: 10), screen: snapScreen) == CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.5)
+          && dragSnapZone(CGPoint(x: 500, y: 400), screen: snapScreen) == nil,
+          "dragging a title bar to an edge snaps as Windows does")
+    check(tabDrop(index: 0, offset: 50, widths: [100, 100, 100]) == (0, 0) && tabDrop(index: 0, offset: 60, widths: [100, 100, 100]) == (1, 100)
+          && tabDrop(index: 0, offset: 260, widths: [100, 100, 100]) == (2, 200) && tabDrop(index: 2, offset: -120, widths: [100, 100, 100]) == (1, -100),
+          "explorer tabs trade places past a neighbour's middle")
+    check(systemMenuEntries(maximized: true, minimize: {}, maximize: {}, close: {}).map(\.title) == ["Restore", "Minimize", "", "Close"]
+          && systemMenuEntries(maximized: false, minimize: {}, maximize: {}, close: {}).map(\.title) == ["Minimize", "Maximize", "", "Close"],
+          "title-bar menu offers Restore or Maximize, as Windows does")
+    check(slideFade(elapsed: 0, duration: 0.25, entering: true) == 0 && slideFade(elapsed: 0.1, duration: 0.25, entering: true) == 1
+          && slideFade(elapsed: 0.05, duration: 0.167, entering: false) == 1 && slideFade(elapsed: 0.167, duration: 0.167, entering: false) == 0,
+          "flyouts fade in over the first 83ms and out over the last")
+    check(snapZone(at: CGPoint(x: 20, y: 26), in: snapLayouts[0], size: tileSize) == 0
+          && snapZone(at: CGPoint(x: 60, y: 26), in: snapLayouts[0], size: tileSize) == 1
+          && snapZone(at: CGPoint(x: 60, y: 40), in: snapLayouts[3], size: tileSize) == 2
+          && snapZone(at: CGPoint(x: 42, y: 26), in: snapLayouts[0], size: tileSize) == nil, "snap hover finds only the zone under the pointer")
+    let reference = CardMetrics.altTab(visibleHeight: 1500), laptopCards = CardMetrics.altTab(visibleHeight: 875)
+    check(altTabRows([400, 300, 400], maxWidth: 1200, gap: 32) == [[0, 1, 2]] && altTabRows([400, 300, 400], maxWidth: 1000, gap: 32) == [[0, 1], [2]]
+          && reference.width(CGSize(width: 1600, height: 900)) == 395 && reference.width(nil) == 355, "alt-tab cards: shape and rows")
+    check(reference == CardMetrics(height: 270, reference: (270, 48, 32, 70)) && reference.header == 48 && reference.font == 15
+          && reference.icon == 20 && reference.gap == 32 && reference.pad == 70 && reference.ring == 4, "alt-tab at the screenshot's size matches it")
+    check(laptopCards.height == 158 && laptopCards.header == 28 && laptopCards.font == 12 && laptopCards.icon == 16 && laptopCards.ring == 2
+          && laptopCards.gap == 19 && laptopCards.pad == 41, "alt-tab scales to the screen but keeps text readable")
+    check(CardMetrics.taskView(visibleHeight: 875).height <= CardMetrics.altTab(visibleHeight: 875).height
+          && CardMetrics.taskView(visibleHeight: 875).header == 28 && CardMetrics.taskView(visibleHeight: 875).gap == 8, "task view cards no bigger than alt-tab's")
+    check(altTabOrder([1, 2, 3, 4], zOrder: [9, 3, 1]) == [3, 1, 2, 4], "alt-tab: front to back, then the rest in order")
+    check(menuIconCount([MenuEntry("Cut", glyph: 1) {}, MenuEntry("Copy", glyph: 2) {}, MenuEntry("Open") {}, MenuEntry("X", glyph: 3) {}]) == 2
+          && menuIconCount([.separator, MenuEntry("Cut", glyph: 1) {}]) == 0, "menu icon row is only the leading glyph entries")
     var gregorian = Calendar(identifier: .gregorian)
     gregorian.timeZone = TimeZone(identifier: "UTC")!
     gregorian.firstWeekday = 2
